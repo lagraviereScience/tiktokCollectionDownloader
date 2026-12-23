@@ -25,7 +25,7 @@ Mandatory stack implemented:
 - Remote: `origin` (`git@github.com:lagraviereScience/tiktokCollectionDownloader.git`)
 - Base commit: `d211a67` (`Initial commit`)
 - Latest local commit: `28e88f1` (`feat: implement Exit TikTok backend, frontend, offline viewer, and Docker deployment`)
-- Latest pushed commit: `d211a67` (`git push origin main` failed with `Permission denied (publickey)` — SSH key not available in this session; local commit preserved!)
+- Latest pushed commit: see `git log origin/main` (pushes work again as of 2026-12-23)
 - Git identity: `JL <noneOfYa@business>` (preserved)
 - Working tree: Clean after recording push status
 
@@ -78,8 +78,8 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 | Portainer deployment | Passed | Stack `209` (`exit-tiktok`), container `Up (healthy)`, `/api/health` returns `{"database":true,"service":"exit-tiktok","status":"ok"}` |
 
 ## J. Known bugs and blockers
-- **TLS certificate on `tiktok.kouskous.stream`**: Traefik routes requests cleanly, but is currently serving `CN=TRAEFIK DEFAULT CERT` (self-signed). Check DNS A/AAAA record and external HTTP port 80 reachability for `myresolver` ACME HTTP-01 challenge issuance.
-- **Git push requires SSH authentication**: `git push origin main` failed with `git@github.com: Permission denied (publickey)`. Local commits are intact on `main`. Push once SSH agent / deploy key is available.
+- **TLS certificate on `tiktok.kouskous.stream`**: Resolved 2026-12-23. The ISP box had stopped forwarding port 80, so ACME HTTP-01 timed out. `myresolver` in Traefik (Portainer stack `7`) now uses TLS-ALPN-01 on port 443. Port 80 is still not forwarded, so plain `http://` URLs do not reach Traefik from the internet.
+- **Git push**: SSH authentication to GitHub works again as of 2026-12-23.
 - **Full end-to-end video download → encode → ZIP → offline browser playback test** should be executed with a real small Collection to verify every stage together.
 - **TikTok Favorites**: Unavailable unauthenticated when `openFavorite` is false or TikTok omits `itemList`.
 - **Rust/WASM**: Not added to avoid unnecessary build complexity; can be added later if client-side preview calculations need it.
@@ -89,9 +89,9 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 - Local image: Built (`exit-tiktok:0.1.0`, `sha256:2f2b9e55...`)
 - Compose file: Exists (`docker-compose.yml`, `pull_policy: never`, no `build:` directive)
 - Portainer stack: Created (`209`, name `exit-tiktok`, endpoint `6`)
-- Traefik: Configured via labels on existing `traefik_public` network (Traefik stack itself was NOT modified)
+- Traefik: Configured via labels on existing `traefik_public` network (Traefik stack `7` modified 2026-12-23: ACME challenge type only)
 - Health: `Up (healthy)` on `127.0.0.1:8080/api/health`
-- HTTPS: Reachable via Traefik (`curl -k https://tiktok.kouskous.stream/api/health` returns 200 OK); awaiting Let's Encrypt cert issuance
+- HTTPS: Valid Let's Encrypt certificate, expires 2027-03-23, renewed automatically by Traefik
 
 ## L. Infrastructure constraints
 - Portainer URL: `http://localhost:9999` (endpoint `6`)
@@ -101,7 +101,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 - Target domain: `https://tiktok.kouskous.stream`
 
 ## M. Immediate next steps
-1. Verify/resolve Let's Encrypt ACME HTTP-01 certificate issuance for `tiktok.kouskous.stream` (check public DNS pointing to server and Traefik ACME logs).
+1. Restore the port 80 forward (TCP 80 to `192.168.1.42:80`) on the ISP box if external HTTP to HTTPS redirection is wanted.
 2. Run a full end-to-end archive job with a small public TikTok Collection (including testing a hard max size like `2.0 MB`), download the ZIP, extract it offline, and verify playback & swipe navigation in Chrome and Firefox.
 3. Add automated integration tests for worker restart recovery and oversized-video rejection.
 
