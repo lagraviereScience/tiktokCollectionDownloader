@@ -148,5 +148,95 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     for sql in stmts {
         sqlx::query(sql).execute(pool).await?;
     }
+
+    // Additive retention columns for existing databases
+    add_column_if_missing(pool, "jobs", "artifacts_expire_at", "TEXT").await?;
+    add_column_if_missing(pool, "jobs", "artifacts_deleted_at", "TEXT").await?;
+    add_column_if_missing(
+        pool,
+        "jobs",
+        "artifacts_status",
+        "TEXT NOT NULL DEFAULT 'active'",
+    )
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_jobs_artifacts_expire ON jobs(artifacts_expire_at);",
+    )
+    .execute(pool)
+    .await?;
+
+    // Safe backfill for existing terminal jobs that have a valid finished_at timestamp.
+    // Jobs without a reliable finished_at are NOT deleted automatically (conservative fallback).
+    backfill_retention_timestamps(pool).await?;
+
+    Ok(())
+}
+
+async fn add_column_if_missing(
+    pool: &SqlitePool,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), sqlx::Error> {
+    let pragma = format!("PRAGMA table_info({table})");
+    let rows: Vec<(i64, String)> = sqlx::query_as(&pragma).fetch_all(pool).await?;
+    if rows.iter().any(|(_, name)| name == column) {
+        return Ok(());
+    }
+    let alter = format!("ALTER TABLE {table} ADD COLUMN {column} {definition}");
+    sqlx::query(&alter).execute(pool).await?;
+    Ok(())
+}
+
+async fn backfill_retention_timestamps(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        r#"
+        SELECT id, finished_at
+        FROM jobs
+        WHERE status IN ('completed', 'completed_with_warnings', 'failed', 'cancelled')
+          AND artifacts_expire_at IS NULL
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    for (job_id, finished_at_opt) in rows {
+        let Some(finished_str) = finished_at_opt else {
+            tracing::warn!(
+                job_id = %job_id,
+                "existing terminal job has no finished_at timestamp; skipping automatic expiration backfill (conservative fallback)"
+            );
+            continue;
+        };
+        match chrono::DateTime::parse_from_rfc3339(&finished_str) {
+            Ok(dt) => {
+                let expire = (dt.with_timezone(&chrono::Utc)
+                    + chrono::Duration::seconds(crate::retention::RETENTION_SECONDS))
+                .to_rfc3339();
+                sqlx::query(
+                    r#"
+                    UPDATE jobs
+                    SET artifacts_expire_at = ?,
+                        artifacts_status = CASE WHEN artifacts_deleted_at IS NULL THEN 'available' ELSE 'deleted' END
+                    WHERE id = ? AND artifacts_expire_at IS NULL
+                    "#,
+                )
+                .bind(&expire)
+                .bind(&job_id)
+                .execute(pool)
+                .await?;
+                tracing::info!(job_id = %job_id, expire_at = %expire, "backfilled 24h artifact expiration timestamp");
+            }
+            Err(e) => {
+                tracing::warn!(
+                    job_id = %job_id,
+                    finished_at = %finished_str,
+                    error = %e,
+                    "unparseable finished_at timestamp on existing terminal job; skipping backfill"
+                );
+            }
+        }
+    }
     Ok(())
 }

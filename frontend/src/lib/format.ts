@@ -62,3 +62,32 @@ export function encodingLabel(mode: string): string {
 export function isTerminalStatus(status: string): boolean {
   return ['completed', 'completed_with_warnings', 'failed', 'cancelled'].includes(status);
 }
+
+export function isArchiveExpired(job: {
+  artifacts_deleted_at?: string | null;
+  artifacts_status?: string | null;
+  artifacts_expire_at?: string | null;
+}): boolean {
+  if (job.artifacts_deleted_at || job.artifacts_status === 'deleted') {
+    return true;
+  }
+  if (!job.artifacts_expire_at) {
+    return false;
+  }
+  const exp = Date.parse(job.artifacts_expire_at);
+  return Number.isFinite(exp) && Date.now() >= exp;
+}
+
+export function formatTimeRemaining(expireIso: string | null | undefined): string | null {
+  if (!expireIso) return null;
+  const diffMs = Date.parse(expireIso) - Date.now();
+  if (!Number.isFinite(diffMs)) return null;
+  if (diffMs <= 0) return 'Expired';
+  const totalMins = Math.floor(diffMs / 60000);
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hours > 0) {
+    return `Expires in ${hours}h ${mins}m`;
+  }
+  return `Expires in ${Math.max(1, mins)}m`;
+}

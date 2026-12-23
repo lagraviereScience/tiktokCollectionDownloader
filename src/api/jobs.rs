@@ -71,6 +71,9 @@ pub struct JobSummary {
     pub updated_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
+    pub artifacts_expire_at: Option<String>,
+    pub artifacts_deleted_at: Option<String>,
+    pub artifacts_status: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -230,7 +233,8 @@ pub async fn list_jobs(
                status, stage_message, current_collection, current_video,
                total_collections, total_videos, completed_videos, failed_videos,
                archive_size_bytes, archive_ready, error_summary,
-               created_at, updated_at, started_at, finished_at
+               created_at, updated_at, started_at, finished_at,
+               artifacts_expire_at, artifacts_deleted_at, artifacts_status
         FROM jobs
         WHERE user_id = ?
         ORDER BY created_at DESC
@@ -329,10 +333,23 @@ pub async fn cancel_job(
     }
 
     state.worker.request_cancel(&job_id).await;
-    let now = Utc::now().to_rfc3339();
+    let now_dt = Utc::now();
+    let now = now_dt.to_rfc3339();
+    let expire_at = crate::retention::compute_expire_at(now_dt).to_rfc3339();
     sqlx::query(
-        "UPDATE jobs SET status = 'cancelled', stage_message = 'Cancellation requested...', updated_at = ? WHERE id = ? AND user_id = ?",
+        r#"
+        UPDATE jobs
+        SET status = 'cancelled',
+            stage_message = 'Cancellation requested...',
+            finished_at = COALESCE(finished_at, ?),
+            artifacts_expire_at = COALESCE(artifacts_expire_at, ?),
+            artifacts_status = 'available',
+            updated_at = ?
+        WHERE id = ? AND user_id = ?
+        "#,
     )
+    .bind(&now)
+    .bind(&expire_at)
     .bind(&now)
     .bind(&job_id)
     .bind(&user.id)
@@ -391,6 +408,15 @@ pub async fn download_archive(
 ) -> Result<Response, AppError> {
     let user = require_user(&state.pool, &jar).await?;
     let job = fetch_job_summary(&state.pool, &user.id, &job_id).await?;
+    if job.artifacts_deleted_at.is_some()
+        || job.artifacts_status == "deleted"
+        || crate::retention::is_expired_at(job.artifacts_expire_at.as_deref(), Utc::now())
+    {
+        return Err(AppError::Gone(
+            "Your archive expired and was automatically deleted after 24 hours. Create a new download to access these videos again."
+                .to_string(),
+        ));
+    }
     if !job.archive_ready {
         return Err(AppError::NotFound("Archive is not ready yet.".to_string()));
     }
@@ -480,7 +506,8 @@ async fn fetch_job_summary(
                status, stage_message, current_collection, current_video,
                total_collections, total_videos, completed_videos, failed_videos,
                archive_size_bytes, archive_ready, error_summary,
-               created_at, updated_at, started_at, finished_at
+               created_at, updated_at, started_at, finished_at,
+               artifacts_expire_at, artifacts_deleted_at, artifacts_status
         FROM jobs
         WHERE id = ? AND user_id = ?
         "#,

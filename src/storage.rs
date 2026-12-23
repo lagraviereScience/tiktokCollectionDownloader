@@ -63,11 +63,62 @@ impl Storage {
     }
 
     pub async fn remove_job_dir(&self, user_id: &str, job_id: &str) -> Result<(), AppError> {
-        let dir = self.job_dir(user_id, job_id)?;
-        if dir.exists() {
-            fs::remove_dir_all(&dir).await?;
-        }
+        let _ = self.remove_job_dir_safe(user_id, job_id).await?;
         Ok(())
+    }
+
+    /// Safely remove `<root>/users/<user_id>/jobs/<job_id>` without following symlinks
+    /// or deleting anything outside the intended job directory.
+    /// Returns file and byte counts reclaimed. Missing directories succeed cleanly.
+    pub async fn remove_job_dir_safe(
+        &self,
+        user_id: &str,
+        job_id: &str,
+    ) -> Result<RemovalStats, AppError> {
+        let dir = self.job_dir(user_id, job_id)?;
+        let users_root = self.root.join("users");
+
+        let meta = match tokio::fs::symlink_metadata(&dir).await {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(RemovalStats::default());
+            }
+            Err(e) => return Err(AppError::from(e)),
+        };
+
+        // Refuse to follow a symlink at the job directory itself
+        if meta.file_type().is_symlink() {
+            tokio::fs::remove_file(&dir).await?;
+            return Ok(RemovalStats {
+                files_removed: 1,
+                bytes_reclaimed: 0,
+            });
+        }
+
+        // Verify canonical containment inside <root>/users/<user_id>/jobs
+        if users_root.exists() {
+            let canon_root = std::fs::canonicalize(&users_root)?;
+            let canon_dir = std::fs::canonicalize(&dir)?;
+            if !canon_dir.starts_with(&canon_root) || canon_dir == canon_root {
+                return Err(AppError::BadRequest(
+                    "Refusing to delete path outside user storage root".to_string(),
+                ));
+            }
+            let expected_user = canon_root.join(user_id).join("jobs");
+            if !canon_dir.starts_with(&expected_user) {
+                return Err(AppError::BadRequest(
+                    "Refusing to delete path outside target user job directory".to_string(),
+                ));
+            }
+        }
+
+        let dir_clone = dir.clone();
+        let stats = tokio::task::spawn_blocking(move || remove_dir_no_follow(&dir_clone))
+            .await
+            .map_err(|e| AppError::internal(format!("cleanup task panicked: {e}")))?
+            .map_err(AppError::from)?;
+
+        Ok(stats)
     }
 
     pub async fn remove_user_dir(&self, user_id: &str) -> Result<(), AppError> {
@@ -77,6 +128,58 @@ impl Storage {
         }
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RemovalStats {
+    pub files_removed: u64,
+    pub bytes_reclaimed: u64,
+}
+
+/// Recursively remove a directory tree without ever following symlinks.
+fn remove_dir_no_follow(path: &Path) -> std::io::Result<RemovalStats> {
+    let mut stats = RemovalStats::default();
+    let entries = match std::fs::read_dir(path) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(stats),
+        Err(e) => return Err(e),
+    };
+
+    for entry in entries {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        let entry_path = entry.path();
+        let meta = match std::fs::symlink_metadata(&entry_path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+
+        if meta.file_type().is_symlink() {
+            std::fs::remove_file(&entry_path)?;
+            stats.files_removed += 1;
+        } else if meta.is_dir() {
+            let sub = remove_dir_no_follow(&entry_path)?;
+            stats.files_removed += sub.files_removed;
+            stats.bytes_reclaimed += sub.bytes_reclaimed;
+        } else {
+            let len = meta.len();
+            std::fs::remove_file(&entry_path)?;
+            stats.files_removed += 1;
+            stats.bytes_reclaimed += len;
+        }
+    }
+
+    match std::fs::remove_dir(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+
+    Ok(stats)
 }
 
 fn validate_id(id: &str, label: &str) -> Result<(), AppError> {

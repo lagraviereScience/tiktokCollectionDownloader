@@ -11,6 +11,7 @@ pub struct AppConfig {
     pub max_concurrent_jobs: usize,
     pub max_concurrent_ffmpeg: usize,
     pub session_ttl_days: i64,
+    pub retention_cleanup_interval_secs: u64,
     pub ytdlp_bin: String,
     pub ffmpeg_bin: String,
     pub ffprobe_bin: String,
@@ -51,6 +52,11 @@ impl AppConfig {
             .and_then(|v| v.parse::<i64>().ok())
             .filter(|v| *v >= 1 && *v <= 365)
             .unwrap_or(30);
+        let retention_cleanup_interval_secs = std::env::var("RETENTION_CLEANUP_INTERVAL_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|v| *v >= 60 && *v <= 3600)
+            .unwrap_or(600);
         let ytdlp_bin = std::env::var("YTDLP_BIN").unwrap_or_else(|_| "yt-dlp".to_string());
         let ffmpeg_bin = std::env::var("FFMPEG_BIN").unwrap_or_else(|_| "ffmpeg".to_string());
         let ffprobe_bin = std::env::var("FFPROBE_BIN").unwrap_or_else(|_| "ffprobe".to_string());
@@ -65,6 +71,7 @@ impl AppConfig {
             max_concurrent_jobs,
             max_concurrent_ffmpeg,
             session_ttl_days,
+            retention_cleanup_interval_secs,
             ytdlp_bin,
             ffmpeg_bin,
             ffprobe_bin,

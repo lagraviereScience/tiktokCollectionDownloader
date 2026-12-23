@@ -19,6 +19,8 @@ pub enum AppError {
     #[error("{0}")]
     NotFound(String),
     #[error("{0}")]
+    Gone(String),
+    #[error("{0}")]
     Conflict(String),
     #[error("Too many requests. Please try again later.")]
     RateLimited,
@@ -51,6 +53,7 @@ impl IntoResponse for AppError {
             ),
             Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden", "Forbidden".to_string()),
             Self::NotFound(msg) => (StatusCode::NOT_FOUND, "not_found", msg),
+            Self::Gone(msg) => (StatusCode::GONE, "archive_expired", msg),
             Self::Conflict(msg) => (StatusCode::CONFLICT, "conflict", msg),
             Self::RateLimited => (
                 StatusCode::TOO_MANY_REQUESTS,

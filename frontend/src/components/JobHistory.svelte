@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api';
-  import { formatBytes, formatDate, statusBadgeClass, statusLabel } from '../lib/format';
+  import { formatBytes, formatDate, formatTimeRemaining, isArchiveExpired, statusBadgeClass, statusLabel } from '../lib/format';
   import type { JobSummary } from '../lib/types';
 
   let { onSelectJob }: { onSelectJob: (id: string) => void } = $props();
@@ -52,6 +52,9 @@
             <div class="title">
               <strong>@{job.profile_username}</strong>
               <span class={`badge ${statusBadgeClass(job.status)}`}>{statusLabel(job.status)}</span>
+              {#if isArchiveExpired(job)}
+                <span class="badge badge-neutral">Expired</span>
+              {/if}
             </div>
             <div class="meta tabular">
               {formatDate(job.created_at)} · {job.total_collections} collection{job.total_collections === 1 ? '' : 's'} · {job.completed_videos}/{job.total_videos} videos
@@ -61,10 +64,13 @@
               {#if job.archive_size_bytes}
                 · {formatBytes(job.archive_size_bytes)}
               {/if}
+              {#if job.archive_ready && !isArchiveExpired(job) && job.artifacts_expire_at}
+                · {formatTimeRemaining(job.artifacts_expire_at)}
+              {/if}
             </div>
           </div>
           <div class="row-actions">
-            {#if job.archive_ready}
+            {#if job.archive_ready && !isArchiveExpired(job)}
               <a class="btn btn-primary" href={`/api/jobs/${encodeURIComponent(job.id)}/archive`} onclick={(e) => e.stopPropagation()} download>
                 ZIP
               </a>

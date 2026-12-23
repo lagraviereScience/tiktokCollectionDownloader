@@ -12,7 +12,7 @@ x-logging: &default-logging
 
 services:
   exit-tiktok:
-    image: exit-tiktok:0.1.0
+    image: exit-tiktok:0.2.0
     container_name: exit-tiktok
     pull_policy: never
     restart: unless-stopped
@@ -31,6 +31,7 @@ services:
       MAX_CONCURRENT_JOBS: "2"
       MAX_CONCURRENT_FFMPEG: "2"
       SESSION_TTL_DAYS: "30"
+      RETENTION_CLEANUP_INTERVAL_SECS: "600"
       RUST_LOG: "exit_tiktok=info,tower_http=info"
     volumes:
       - /home/mrjay/Desktop/apps/tiktokCollectionDownloader:/data

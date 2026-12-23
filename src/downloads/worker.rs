@@ -725,7 +725,9 @@ impl WorkerHandle {
                 } else {
                     format!("Archive ready with warnings ({failed_count} video(s) skipped).")
                 };
-                let now = Utc::now().to_rfc3339();
+                let now_dt = Utc::now();
+                let now = now_dt.to_rfc3339();
+                let expire_at = crate::retention::compute_expire_at(now_dt).to_rfc3339();
                 let _ = sqlx::query(
                     r#"
                     UPDATE jobs
@@ -737,6 +739,8 @@ impl WorkerHandle {
                         archive_ready = 1,
                         error_summary = ?,
                         finished_at = ?,
+                        artifacts_expire_at = ?,
+                        artifacts_status = 'available',
                         updated_at = ?
                     WHERE id = ?
                     "#,
@@ -746,6 +750,7 @@ impl WorkerHandle {
                 .bind(zip_size as i64)
                 .bind(summary)
                 .bind(&now)
+                .bind(&expire_at)
                 .bind(&now)
                 .bind(job_id)
                 .execute(&self.pool)
@@ -773,7 +778,9 @@ impl WorkerHandle {
     }
 
     async fn fail_job(&self, job_id: &str, reason: &str) {
-        let now = Utc::now().to_rfc3339();
+        let now_dt = Utc::now();
+        let now = now_dt.to_rfc3339();
+        let expire_at = crate::retention::compute_expire_at(now_dt).to_rfc3339();
         let _ = sqlx::query(
             r#"
             UPDATE jobs
@@ -783,6 +790,8 @@ impl WorkerHandle {
                 current_collection = NULL,
                 current_video = NULL,
                 finished_at = ?,
+                artifacts_expire_at = ?,
+                artifacts_status = 'available',
                 updated_at = ?
             WHERE id = ?
             "#,
@@ -790,6 +799,7 @@ impl WorkerHandle {
         .bind(reason)
         .bind(reason)
         .bind(&now)
+        .bind(&expire_at)
         .bind(&now)
         .bind(job_id)
         .execute(&self.pool)
@@ -799,7 +809,9 @@ impl WorkerHandle {
     }
 
     async fn finish_cancelled(&self, job_id: &str) {
-        let now = Utc::now().to_rfc3339();
+        let now_dt = Utc::now();
+        let now = now_dt.to_rfc3339();
+        let expire_at = crate::retention::compute_expire_at(now_dt).to_rfc3339();
         let _ = sqlx::query(
             r#"
             UPDATE jobs
@@ -807,12 +819,15 @@ impl WorkerHandle {
                 stage_message = 'Job cancelled by user.',
                 current_collection = NULL,
                 current_video = NULL,
-                finished_at = ?,
+                finished_at = COALESCE(finished_at, ?),
+                artifacts_expire_at = COALESCE(artifacts_expire_at, ?),
+                artifacts_status = CASE WHEN artifacts_deleted_at IS NULL THEN 'available' ELSE artifacts_status END,
                 updated_at = ?
             WHERE id = ?
             "#,
         )
         .bind(&now)
+        .bind(&expire_at)
         .bind(&now)
         .bind(job_id)
         .execute(&self.pool)

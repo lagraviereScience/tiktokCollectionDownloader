@@ -48,6 +48,9 @@ export interface JobSummary {
   updated_at: string;
   started_at: string | null;
   finished_at: string | null;
+  artifacts_expire_at: string | null;
+  artifacts_deleted_at: string | null;
+  artifacts_status: string;
 }
 
 export interface JobCollectionDto {

@@ -6,6 +6,7 @@ mod database;
 mod downloads;
 mod encoding;
 mod errors;
+mod retention;
 mod storage;
 mod tiktok;
 
@@ -49,6 +50,18 @@ async fn main() -> anyhow::Result<()> {
 
     let worker = WorkerHandle::new(pool.clone(), config.clone(), storage.clone());
     worker.recover_interrupted_jobs().await;
+
+    // 24-hour artifact retention: run one pass at startup to catch jobs that expired while offline,
+    // then schedule periodic background cleanup independent of user sessions.
+    let retention_metrics = Arc::new(retention::CleanupMetrics::new());
+    let _ = retention::run_cleanup_once(&pool, &storage, &retention_metrics, chrono::Utc::now()).await;
+    retention::spawn_cleanup_loop(
+        pool.clone(),
+        storage.clone(),
+        retention_metrics.clone(),
+        config.retention_cleanup_interval_secs,
+    );
+
     worker.clone().spawn_loop();
 
     // Periodic expired-session cleanup

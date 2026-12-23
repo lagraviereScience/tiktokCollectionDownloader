@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api';
-  import { encodingLabel, formatBytes, formatDate, isTerminalStatus, statusBadgeClass, statusLabel } from '../lib/format';
+  import { encodingLabel, formatBytes, formatDate, formatTimeRemaining, isArchiveExpired, isTerminalStatus, statusBadgeClass, statusLabel } from '../lib/format';
   import type { JobDetail } from '../lib/types';
 
   let { jobId, onBack, onDeleted }: { jobId: string; onBack: () => void; onDeleted: () => void } = $props();
@@ -85,17 +85,23 @@
           <div class="title-row">
             <h2>@{detail.profile_username}</h2>
             <span class={`badge ${statusBadgeClass(detail.status)}`}>{statusLabel(detail.status)}</span>
+            {#if isArchiveExpired(detail)}
+              <span class="badge badge-neutral">Archive expired</span>
+            {/if}
           </div>
           <p class="muted sub">
             Started {formatDate(detail.created_at)} · {encodingLabel(detail.encoding_mode)}
             {#if detail.max_video_size_bytes}
               · max {formatBytes(detail.max_video_size_bytes)}/video
             {/if}
+            {#if detail.finished_at}
+              · Finished {formatDate(detail.finished_at)}
+            {/if}
           </p>
         </div>
 
         <div class="actions">
-          {#if detail.archive_ready}
+          {#if detail.archive_ready && !isArchiveExpired(detail)}
             <a class="btn btn-primary" href={`/api/jobs/${encodeURIComponent(detail.id)}/archive`} download>
               Download ZIP ({formatBytes(detail.archive_size_bytes)})
             </a>
@@ -106,6 +112,16 @@
           <button class="btn btn-danger" type="button" onclick={remove}>Delete</button>
         </div>
       </div>
+
+      {#if isArchiveExpired(detail)}
+        <div class="alert alert-warn mt">
+          Your archive expired and was automatically deleted after 24 hours. Create a new download to access these videos again.
+        </div>
+      {:else if detail.archive_ready && detail.artifacts_expire_at}
+        <div class="alert alert-ok mt tabular">
+          Available until {formatDate(detail.artifacts_expire_at)} ({formatTimeRemaining(detail.artifacts_expire_at)}). All downloaded files and the ZIP archive are automatically deleted 24 hours after completion.
+        </div>
+      {/if}
 
       <p class="stage">{detail.stage_message}</p>
 

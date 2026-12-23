@@ -47,6 +47,14 @@ stateDiagram-v2
 
 On container startup, `recover_interrupted_jobs()` resets any job in `discovering`, `downloading`, `encoding`, or `packaging` back to `queued` and resets in-flight videos to `pending`, while keeping already-completed videos intact so work is never duplicated.
 
+## 24-Hour Artifact Retention Policy
+- Every terminal job (`completed`, `completed_with_warnings`, `failed`, `cancelled`) persists `artifacts_expire_at = finished_at + 86400s` (UTC, fixed — never reset on login, history view, or ZIP download).
+- Cleanup runs once on application startup (catching jobs that expired while offline) and automatically every `RETENTION_CLEANUP_INTERVAL_SECS` (default `600`s / 10 min) independently of user sessions.
+- Physical deletion removes only `<DATA_DIR>/users/<user_id>/jobs/<job_id>/` after canonical containment checks and without following symlinks.
+- Database job history and user accounts are preserved (`archive_ready = 0`, `artifacts_deleted_at = <utc>`, `artifacts_status = 'deleted'`). Expired downloads return HTTP `410 Gone`.
+- Active, queued, and recoverable interrupted jobs are strictly excluded from cleanup.
+- Existing terminal jobs without a reliable `finished_at` timestamp are conservatively skipped during backfill migration.
+
 ## API Endpoints
 - `GET /api/health` — database health probe
 - `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `DELETE /api/auth/account`
