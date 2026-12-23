@@ -1,0 +1,152 @@
+use std::path::Path;
+use std::str::FromStr;
+
+use sqlx::{
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+    SqlitePool,
+};
+
+pub async fn init_db(db_path: &Path) -> Result<SqlitePool, sqlx::Error> {
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+
+    let url = format!("sqlite://{}", db_path.display());
+    let options = SqliteConnectOptions::from_str(&url)?
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .foreign_keys(true)
+        .busy_timeout(std::time::Duration::from_secs(10));
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(10)
+        .connect_with(options)
+        .await?;
+
+    run_migrations(&pool).await?;
+    Ok(pool)
+}
+
+async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let stmts = [
+        r#"
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            login TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            password_hash TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        "#,
+        r#"
+        CREATE TABLE IF NOT EXISTS sessions (
+            token_hash TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+        "#,
+        r#"
+        CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+        "#,
+        r#"
+        CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+        "#,
+        r#"
+        CREATE TABLE IF NOT EXISTS jobs (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            profile_url TEXT NOT NULL,
+            profile_username TEXT NOT NULL,
+            encoding_mode TEXT NOT NULL,
+            max_video_size_bytes INTEGER,
+            status TEXT NOT NULL,
+            stage_message TEXT NOT NULL DEFAULT '',
+            current_collection TEXT,
+            current_video TEXT,
+            current_item_progress REAL,
+            total_collections INTEGER NOT NULL DEFAULT 0,
+            total_videos INTEGER NOT NULL DEFAULT 0,
+            completed_videos INTEGER NOT NULL DEFAULT 0,
+            failed_videos INTEGER NOT NULL DEFAULT 0,
+            archive_size_bytes INTEGER,
+            archive_ready INTEGER NOT NULL DEFAULT 0,
+            error_summary TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+        "#,
+        r#"
+        CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON jobs(user_id, created_at DESC);
+        "#,
+        r#"
+        CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
+        "#,
+        r#"
+        CREATE TABLE IF NOT EXISTS job_collections (
+            id TEXT PRIMARY KEY,
+            job_id TEXT NOT NULL,
+            collection_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            folder_name TEXT NOT NULL,
+            collection_url TEXT NOT NULL,
+            is_favorites INTEGER NOT NULL DEFAULT 0,
+            position INTEGER NOT NULL,
+            reported_video_count INTEGER NOT NULL DEFAULT 0,
+            discovered_video_count INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending',
+            FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
+        );
+        "#,
+        r#"
+        CREATE INDEX IF NOT EXISTS idx_job_collections_job ON job_collections(job_id, position);
+        "#,
+        r#"
+        CREATE TABLE IF NOT EXISTS job_videos (
+            id TEXT PRIMARY KEY,
+            job_id TEXT NOT NULL,
+            job_collection_id TEXT NOT NULL,
+            video_id TEXT NOT NULL,
+            source_url TEXT NOT NULL,
+            title TEXT NOT NULL,
+            uploader TEXT,
+            position INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            output_filename TEXT,
+            relative_path TEXT,
+            original_size_bytes INTEGER,
+            final_size_bytes INTEGER,
+            original_resolution TEXT,
+            final_resolution TEXT,
+            original_codecs TEXT,
+            final_codecs TEXT,
+            duration_secs REAL,
+            applied_encoding_mode TEXT,
+            size_limit_enforced INTEGER NOT NULL DEFAULT 0,
+            audio_transcoded INTEGER NOT NULL DEFAULT 0,
+            warnings TEXT,
+            error_message TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE,
+            FOREIGN KEY (job_collection_id) REFERENCES job_collections(id) ON DELETE CASCADE
+        );
+        "#,
+        r#"
+        CREATE INDEX IF NOT EXISTS idx_job_videos_job ON job_videos(job_id, status);
+        "#,
+        r#"
+        CREATE INDEX IF NOT EXISTS idx_job_videos_collection ON job_videos(job_collection_id, position);
+        "#,
+    ];
+
+    for sql in stmts {
+        sqlx::query(sql).execute(pool).await?;
+    }
+    Ok(())
+}

@@ -1,0 +1,32 @@
+# Rust
+/target/
+*.rs.bk
+
+# Frontend
+/frontend/node_modules/
+/frontend/dist/
+/frontend/.vite/
+
+# Local data / archives / secrets
+/data/
+*.db
+*.db-shm
+*.db-wal
+*.zip
+*.mp4
+*.mkv
+*.webm
+*.part
+*.env
+.env
+*.token
+*.key
+*.pem
+
+# OS / editors
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode/
+.idea/

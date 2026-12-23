@@ -1,0 +1,75 @@
+export type EncodingMode = 'as_is' | 'normal' | 'aggressive';
+
+export interface User {
+  id: string;
+  login: string;
+}
+
+export interface DiscoveredCollection {
+  collection_id: string;
+  name: string;
+  video_count: number;
+  is_favorites: boolean;
+  collection_url: string;
+  cover_url: string | null;
+}
+
+export interface ProfileDiscoveryResult {
+  profile_url: string;
+  username: string;
+  nickname: string | null;
+  avatar_url: string | null;
+  private_account: boolean;
+  open_favorite: boolean;
+  favorites_available: boolean;
+  favorites_note: string | null;
+  collections: DiscoveredCollection[];
+  warnings: string[];
+}
+
+export interface JobSummary {
+  id: string;
+  profile_url: string;
+  profile_username: string;
+  encoding_mode: EncodingMode;
+  max_video_size_bytes: number | null;
+  status: string;
+  stage_message: string;
+  current_collection: string | null;
+  current_video: string | null;
+  total_collections: number;
+  total_videos: number;
+  completed_videos: number;
+  failed_videos: number;
+  archive_size_bytes: number | null;
+  archive_ready: boolean;
+  error_summary: string | null;
+  created_at: string;
+  updated_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface JobCollectionDto {
+  id: string;
+  collection_id: string;
+  name: string;
+  folder_name: string;
+  is_favorites: boolean;
+  position: number;
+  reported_video_count: number;
+  discovered_video_count: number;
+  status: string;
+}
+
+export interface JobVideoFailureDto {
+  video_id: string;
+  collection_name: string;
+  title: string;
+  error_message: string;
+}
+
+export interface JobDetail extends JobSummary {
+  collections: JobCollectionDto[];
+  failures: JobVideoFailureDto[];
+}

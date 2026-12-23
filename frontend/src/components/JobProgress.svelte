@@ -1,0 +1,249 @@
+<script lang="ts">
+  import { api } from '../lib/api';
+  import { encodingLabel, formatBytes, formatDate, isTerminalStatus, statusBadgeClass, statusLabel } from '../lib/format';
+  import type { JobDetail } from '../lib/types';
+
+  let { jobId, onBack, onDeleted }: { jobId: string; onBack: () => void; onDeleted: () => void } = $props();
+
+  let detail = $state<JobDetail | null>(null);
+  let error = $state('');
+  let loading = $state(true);
+
+  const percent = $derived(
+    detail && detail.total_videos > 0
+      ? Math.min(100, Math.round(((detail.completed_videos + detail.failed_videos) / detail.total_videos) * 100))
+      : 0
+  );
+
+  async function refresh() {
+    try {
+      detail = await api.getJob(jobId);
+      error = '';
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Failed to load job status.';
+    } finally {
+      loading = false;
+    }
+  }
+
+  $effect(() => {
+    const id = jobId;
+    loading = true;
+    refresh();
+
+    const es = new EventSource(`/api/jobs/${encodeURIComponent(id)}/events`);
+    es.addEventListener('progress', () => {
+      refresh();
+    });
+    const poll = setInterval(() => {
+      if (detail && isTerminalStatus(detail.status)) {
+        clearInterval(poll);
+        es.close();
+      } else {
+        refresh();
+      }
+    }, 4000);
+
+    return () => {
+      clearInterval(poll);
+      es.close();
+    };
+  });
+
+  async function cancel() {
+    if (!detail) return;
+    await api.cancelJob(detail.id);
+    await refresh();
+  }
+
+  async function remove() {
+    if (!detail) return;
+    if (!confirm('Delete this job and its archived ZIP file permanently?')) return;
+    await api.deleteJob(detail.id);
+    onDeleted();
+  }
+</script>
+
+<div class="job-view">
+  <div class="top-nav">
+    <button class="btn btn-ghost" type="button" onclick={onBack}>
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m15 18-6-6 6-6" />
+      </svg>
+      Back
+    </button>
+  </div>
+
+  {#if loading}
+    <div class="card muted">Loading job details...</div>
+  {:else if error}
+    <div class="alert alert-error">{error}</div>
+  {:else if detail}
+    <section class="card">
+      <div class="head">
+        <div>
+          <div class="title-row">
+            <h2>@{detail.profile_username}</h2>
+            <span class={`badge ${statusBadgeClass(detail.status)}`}>{statusLabel(detail.status)}</span>
+          </div>
+          <p class="muted sub">
+            Started {formatDate(detail.created_at)} · {encodingLabel(detail.encoding_mode)}
+            {#if detail.max_video_size_bytes}
+              · max {formatBytes(detail.max_video_size_bytes)}/video
+            {/if}
+          </p>
+        </div>
+
+        <div class="actions">
+          {#if detail.archive_ready}
+            <a class="btn btn-primary" href={`/api/jobs/${encodeURIComponent(detail.id)}/archive`} download>
+              Download ZIP ({formatBytes(detail.archive_size_bytes)})
+            </a>
+          {/if}
+          {#if !isTerminalStatus(detail.status)}
+            <button class="btn btn-secondary" type="button" onclick={cancel}>Cancel</button>
+          {/if}
+          <button class="btn btn-danger" type="button" onclick={remove}>Delete</button>
+        </div>
+      </div>
+
+      <p class="stage">{detail.stage_message}</p>
+
+      <div class="progress-track" role="progressbar" aria-valuenow={percent} aria-valuemin="0" aria-valuemax="100">
+        <div class="progress-fill" style={`width: ${percent}%`}></div>
+      </div>
+
+      <div class="stats tabular">
+        <div><span class="label">Progress</span><strong>{percent}%</strong></div>
+        <div><span class="label">Completed</span><strong>{detail.completed_videos} / {detail.total_videos}</strong></div>
+        <div><span class="label">Failed</span><strong>{detail.failed_videos}</strong></div>
+        <div><span class="label">Archive size</span><strong>{formatBytes(detail.archive_size_bytes)}</strong></div>
+      </div>
+
+      {#if detail.current_collection || detail.current_video}
+        <div class="current-box">
+          {#if detail.current_collection}
+            <div><span class="muted">Collection:</span> {detail.current_collection}</div>
+          {/if}
+          {#if detail.current_video}
+            <div class="truncate"><span class="muted">Current video:</span> {detail.current_video}</div>
+          {/if}
+        </div>
+      {/if}
+
+      {#if detail.error_summary}
+        <div class={`alert ${detail.archive_ready ? 'alert-warn' : 'alert-error'} mt`}>
+          {detail.error_summary}
+        </div>
+      {/if}
+    </section>
+
+    <section class="card">
+      <h3>Collections ({detail.collections.length})</h3>
+      <div class="col-rows">
+        {#each detail.collections as col (col.id)}
+          <div class="col-row">
+            <div>
+              <strong>{col.name}</strong>
+              <span class="muted tabular"> · {col.discovered_video_count || col.reported_video_count} videos</span>
+            </div>
+            <span class="badge badge-neutral">{col.status}</span>
+          </div>
+        {/each}
+      </div>
+    </section>
+
+    {#if detail.failures.length > 0}
+      <section class="card">
+        <h3>Failed or skipped videos ({detail.failures.length})</h3>
+        <div class="failures">
+          {#each detail.failures as f}
+            <div class="failure-row">
+              <div>
+                <strong>{f.title}</strong>
+                <span class="muted"> ({f.collection_name})</span>
+              </div>
+              <div class="failure-msg">{f.error_message}</div>
+            </div>
+          {/each}
+        </div>
+      </section>
+    {/if}
+  {/if}
+</div>
+
+<style>
+  .job-view { display: flex; flex-direction: column; gap: 1.15rem; }
+  .top-nav { margin-bottom: -0.4rem; }
+  .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+  .title-row { display: flex; align-items: center; gap: 0.65rem; }
+  h2 { margin: 0; font-size: 1.35rem; }
+  h3 { margin: 0 0 0.85rem; font-size: 1.02rem; }
+  .sub { margin: 0.25rem 0 0; font-size: 0.88rem; }
+  .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .stage { margin: 1.15rem 0 0.65rem; font-size: 0.94rem; }
+  .mt { margin-top: 1rem; }
+
+  .progress-track {
+    width: 100%;
+    height: 10px;
+    border-radius: 999px;
+    background: var(--bg-elev-2);
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    background: var(--accent);
+    transition: width 260ms ease;
+  }
+
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.85rem;
+    margin-top: 1.1rem;
+  }
+  .stats .label {
+    display: block;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    margin-bottom: 0.15rem;
+  }
+  .stats strong { font-size: 1.05rem; }
+
+  .current-box {
+    margin-top: 1rem;
+    padding: 0.75rem 0.9rem;
+    border-radius: var(--radius-sm);
+    background: var(--bg-elev-2);
+    font-size: 0.88rem;
+    line-height: 1.5;
+  }
+  .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .col-rows, .failures { display: flex; flex-direction: column; gap: 0.55rem; }
+  .col-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.6rem 0.8rem;
+    border-radius: var(--radius-sm);
+    background: var(--bg-elev-2);
+    font-size: 0.9rem;
+  }
+
+  .failure-row {
+    padding: 0.65rem 0.85rem;
+    border-radius: var(--radius-sm);
+    background: var(--danger-bg);
+    font-size: 0.86rem;
+  }
+  .failure-msg {
+    margin-top: 0.2rem;
+    color: var(--danger-text);
+  }
+
+  @media (max-width: 640px) {
+    .stats { grid-template-columns: repeat(2, 1fr); }
+  }
+</style>

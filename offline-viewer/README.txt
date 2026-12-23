@@ -1,0 +1,24 @@
+Exit TikTok — Offline Archive Viewer
+====================================
+
+This folder is completely self-contained. No internet connection, backend server,
+or account is required to browse and watch your archived videos.
+
+How to open:
+1. Extract the entire ZIP archive to a folder on your computer.
+2. Open `index.html` in a modern browser (Chrome, Edge, Firefox, Safari).
+3. Click "Select archive folder" (or "Choose folder (compatibility mode)") and
+   choose the extracted `Exit-TikTok-Archive` folder containing `manifest.json`.
+4. Browse any Collection, filter or sort the video table, and click a video to
+   open the vertical player.
+
+Controls in the video player:
+- Scroll wheel or swipe up/down: Next / Previous video inside the Collection
+- ArrowDown / ArrowUp (or J / K): Next / Previous video
+- Space: Play / Pause
+- M: Mute / Unmute
+- Escape: Return to Collection table
+
+Privacy:
+All files remain strictly local on your machine. This viewer performs zero
+network requests and contains no external links or trackers.

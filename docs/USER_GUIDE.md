@@ -1,0 +1,9 @@
+# Exit TikTok — User Guide
+
+1. **Create an account**: Choose a login and a password (6–255 characters, no email required).
+2. **Enter your TikTok profile URL**: Example `https://www.tiktok.com/@username` and click **Discover**.
+3. **Select Collections**: Check the public Collections you want to preserve (or use Select all / Deselect all). Note: TikTok Favorites can only be included when exposed publicly by TikTok.
+4. **Choose encoding**: Select **As is**, **Normal**, or **Aggressive**, and optionally enter a maximum file size per individual video in MB.
+5. **Click Download**: The job runs on the server asynchronously. You can safely close your browser and return later via **History**.
+6. **Download & extract the ZIP**: When completed, click **Download ZIP** and extract the full archive locally.
+7. **Browse offline**: Disconnect from the internet if you wish, open `index.html`, click **Select archive folder**, choose the extracted `Exit-TikTok-Archive` folder, and watch any Collection in the vertical player.
