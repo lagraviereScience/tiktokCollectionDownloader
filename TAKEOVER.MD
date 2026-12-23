@@ -24,8 +24,10 @@ Mandatory stack implemented:
 - Current branch: `main`
 - Remote: `origin` (`git@github.com:lagraviereScience/tiktokCollectionDownloader.git`)
 - Base commit: `d211a67` (`Initial commit`)
+- Latest local commit: `28e88f1` (`feat: implement Exit TikTok backend, frontend, offline viewer, and Docker deployment`)
+- Latest pushed commit: `d211a67` (`git push origin main` failed with `Permission denied (publickey)` — SSH key not available in this session; local commit preserved!)
 - Git identity: `JL <noneOfYa@business>` (preserved)
-- Working tree: Being committed in this release commit (see `git log -n 2`)
+- Working tree: Clean after recording push status
 
 ## D. Completed work
 - **Backend (`src/`)**:
@@ -77,6 +79,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 
 ## J. Known bugs and blockers
 - **TLS certificate on `tiktok.kouskous.stream`**: Traefik routes requests cleanly, but is currently serving `CN=TRAEFIK DEFAULT CERT` (self-signed). Check DNS A/AAAA record and external HTTP port 80 reachability for `myresolver` ACME HTTP-01 challenge issuance.
+- **Git push requires SSH authentication**: `git push origin main` failed with `git@github.com: Permission denied (publickey)`. Local commits are intact on `main`. Push once SSH agent / deploy key is available.
 - **Full end-to-end video download → encode → ZIP → offline browser playback test** should be executed with a real small Collection to verify every stage together.
 - **TikTok Favorites**: Unavailable unauthenticated when `openFavorite` is false or TikTok omits `itemList`.
 - **Rust/WASM**: Not added to avoid unnecessary build complexity; can be added later if client-side preview calculations need it.
