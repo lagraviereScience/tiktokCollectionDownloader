@@ -35,7 +35,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` mounted at
 
 ```bash
 # Build local production image (runs Rust unit tests in builder stage)
-docker build -t exit-tiktok:0.1.0 .
+docker build -t exit-tiktok:0.2.1 .
 
 # Deploy via Portainer using docker-compose.yml (pull_policy: never, no build directive)
 ```

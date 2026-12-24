@@ -63,6 +63,12 @@ impl WorkerHandle {
         self.cancelled.lock().await.insert(job_id.to_string());
     }
 
+    async fn wait_cancel_requested(&self, job_id: &str) {
+        while !self.cancelled.lock().await.contains(job_id) {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
+
     async fn is_cancelled(&self, job_id: &str) -> bool {
         if self.cancelled.lock().await.contains(job_id) {
             return true;
@@ -121,7 +127,13 @@ impl WorkerHandle {
                         let permit = sem.clone().acquire_owned().await.unwrap();
                         let worker = self.clone();
                         tokio::spawn(async move {
-                            worker.run_job(&job_id).await;
+                            // Dropping run_job kills its running ffmpeg / yt-dlp (kill_on_drop).
+                            tokio::select! {
+                                _ = worker.run_job(&job_id) => {}
+                                _ = worker.wait_cancel_requested(&job_id) => {
+                                    worker.finish_cancelled(&job_id).await;
+                                }
+                            }
                             drop(permit);
                             worker.wake();
                         });
@@ -834,5 +846,83 @@ impl WorkerHandle {
         .await;
         self.cancelled.lock().await.remove(job_id);
         self.emit(job_id).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    fn process_alive(pid: &str) -> bool {
+        // A killed but unreaped process has an empty cmdline.
+        std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| !c.is_empty())
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_job_kills_its_running_subprocess() {
+        let root = std::env::temp_dir().join(format!("exit-tiktok-cancel-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let storage = Storage::new(root.clone());
+        storage.ensure_base_dirs().await.unwrap();
+        let pool = crate::database::init_db(&root.join("database").join("test.db"))
+            .await
+            .unwrap();
+
+        let pid_file = root.join("pid");
+        let fake_ytdlp = root.join("yt-dlp");
+        std::fs::write(
+            &fake_ytdlp,
+            format!("#!/bin/sh\necho $$ > {}\nexec sleep 60\n", pid_file.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_ytdlp, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let user_id = uuid::Uuid::new_v4().to_string();
+        let job_id = uuid::Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO users (id, login, password_hash, created_at) VALUES (?, 'u', 'h', '')")
+            .bind(&user_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO jobs (id, user_id, profile_url, profile_username, encoding_mode, status, created_at, updated_at) VALUES (?, ?, '', 'u', 'normal', 'queued', '', '')")
+            .bind(&job_id)
+            .bind(&user_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO job_collections (id, job_id, collection_id, name, folder_name, collection_url, position) VALUES ('c', ?, '123', 'n', 'n', 'https://www.tiktok.com/@u/collection/n-7123456789012345678', 1)")
+            .bind(&job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let mut config = AppConfig::from_env();
+        config.ytdlp_bin = fake_ytdlp.to_string_lossy().into_owned();
+        let worker = WorkerHandle::new(pool.clone(), Arc::new(config), storage);
+        worker.clone().spawn_loop();
+
+        let mut pid = String::new();
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            pid = std::fs::read_to_string(&pid_file).unwrap_or_default().trim().to_string();
+            if !pid.is_empty() {
+                break;
+            }
+        }
+        assert!(!pid.is_empty() && process_alive(&pid), "subprocess never started");
+
+        worker.request_cancel(&job_id).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+
+        assert!(!process_alive(&pid), "subprocess survived cancellation");
+        let (status,): (String,) = sqlx::query_as("SELECT status FROM jobs WHERE id = ?")
+            .bind(&job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "cancelled");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

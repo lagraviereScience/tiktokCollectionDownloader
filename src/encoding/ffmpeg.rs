@@ -186,6 +186,7 @@ pub async fn probe_media(ffprobe_bin: &str, path: &Path) -> Result<MediaInfo, St
         .map_err(|e| format!("Cannot read media file metadata: {e}"))?;
 
     let output = Command::new(ffprobe_bin)
+        .kill_on_drop(true)
         .arg("-v")
         .arg("error")
         .arg("-print_format")
@@ -432,6 +433,7 @@ pub async fn process_video(
 
 async fn run_ffmpeg_remux(ffmpeg_bin: &str, input: &Path, output: &Path) -> Result<(), String> {
     let status = Command::new(ffmpeg_bin)
+        .kill_on_drop(true)
         .arg("-y")
         .arg("-hide_banner")
         .arg("-loglevel")
@@ -473,7 +475,8 @@ async fn run_ffmpeg_crf(
 ) -> Result<(), String> {
     let scale = format!("scale=-2:'min(ih,{max_height})'");
     let mut cmd = Command::new(ffmpeg_bin);
-    cmd.arg("-y")
+    cmd.kill_on_drop(true)
+        .arg("-y")
         .arg("-hide_banner")
         .arg("-loglevel")
         .arg("error")
@@ -539,6 +542,7 @@ async fn run_ffmpeg_two_pass(
 
     // Pass 1
     let p1 = Command::new(ffmpeg_bin)
+        .kill_on_drop(true)
         .arg("-y")
         .arg("-hide_banner")
         .arg("-loglevel")
@@ -585,7 +589,8 @@ async fn run_ffmpeg_two_pass(
 
     // Pass 2
     let mut cmd2 = Command::new(ffmpeg_bin);
-    cmd2.arg("-y")
+    cmd2.kill_on_drop(true)
+        .arg("-y")
         .arg("-hide_banner")
         .arg("-loglevel")
         .arg("error")

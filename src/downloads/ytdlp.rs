@@ -28,6 +28,7 @@ pub async fn enumerate_collection_videos(
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(180),
         Command::new(ytdlp_bin)
+            .kill_on_drop(true)
             .arg("--no-update")
             .arg("--flat-playlist")
             .arg("--dump-json")
@@ -133,6 +134,7 @@ pub async fn download_single_video(
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(240),
         Command::new(ytdlp_bin)
+            .kill_on_drop(true)
             .arg("--no-update")
             .arg("--no-playlist")
             .arg("--no-part")
