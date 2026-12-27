@@ -13,7 +13,7 @@ Self-hosted web application that lets users archive selected public TikTok Colle
 - **Built-in Help & Free Software credits** — top-right **Help** guide and footer **This Was Made Possible With Free Software** page with verified official project links and licenses.
 - **Streaming ZIP archives** — per-Collection folders, sanitized unique filenames, `manifest.json`, and HTTP Range-capable downloads (`206 Partial Content`).
 - **Text comments & replies archiving (enabled by default)** — preserves publicly accessible text comments and nested replies from arbitrary public TikTok videos alongside the videos using a modular pure-Rust `CommentProvider` (`src/comments/`), bounded global `CommentScheduler`, cursor pagination, text-only filtering (omitting image/GIF/sticker attachments and profile pictures), atomic `comments/<video_id>.json` storage, and strict failure isolation so comment errors never fail video downloads.
-- **Fully offline viewer inside every ZIP** — zero external requests, zero CDN assets, dark & light themes, automatic same-directory attempt + zero-copy directory drag-and-drop (`getAsFileSystemHandle` / `webkitGetAsEntry` recursive reader) + folder-picker fallback, searchable/sortable Collection table, TikTok-style vertical player (zero cropping, full aspect ratio), and an integrated **Comments** panel with collapsible replies and local search.
+- **Fully offline viewer inside every ZIP (automatic zero-click startup)** — extract the ZIP and double-click `index.html`: LocalApp loads `./archive-index.js` directly (no folder picker, no drag-and-drop, no server, no internet) and streams videos directly via relative `<video src="./collections/...">` paths with zero file copying or full-file memory buffering. Comments lazy-load via classic `./comments/<video_id>.js` scripts (`./comments/<video_id>.json` and `manifest.json` are preserved for interoperability). An optional top-right **Menu** (**Open another archive...**, **About this archive**, **Help**) preserves folder selection and drag-and-drop for switching archives or opening older ZIPs.
 
 ## Stack
 
@@ -39,7 +39,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` mounted at
 
 ```bash
 # Build local production image (runs Rust unit tests in builder stage)
-docker build -t exit-tiktok:0.10.0 .
+docker build -t exit-tiktok:0.11.0 .
 
 # Deploy via Portainer using docker-compose.yml (pull_policy: never, no build directive)
 ```

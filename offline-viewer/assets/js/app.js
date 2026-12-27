@@ -27,9 +27,11 @@
     commentQuery: "",
     loadSeq: 0,
     archiveLoadSeq: 0,
-    autoFetchBase: null,
+    sourceMode: "none", // "direct" (archive-index.js) | "manual" (folder handles / files)
     previousFocus: null,
+    infoModalPreviousFocus: null,
     replySeq: 0,
+    loadedCommentScripts: new Map(), // video_id -> script element cleanup
   };
 
   // Elements
@@ -40,11 +42,23 @@
   const playerOverlay = $("playerOverlay");
 
   const brandBtn = $("brandBtn");
-  const changeFolderBtn = $("changeFolderBtn");
+  const activeArchiveBadge = $("activeArchiveBadge");
+  const archiveMenuBtn = $("archiveMenuBtn");
+  const archiveMenu = $("archiveMenu");
+  const menuOpenArchiveBtn = $("menuOpenArchiveBtn");
+  const menuAboutBtn = $("menuAboutBtn");
+  const menuHelpBtn = $("menuHelpBtn");
+  const returnToCurrentBtn = $("returnToCurrentBtn");
+  const infoModalOverlay = $("infoModalOverlay");
+  const infoModalTitle = $("infoModalTitle");
+  const infoModalBody = $("infoModalBody");
+  const closeInfoModalBtn = $("closeInfoModalBtn");
   const themeToggle = $("themeToggle");
   const themeIconSun = $("themeIconSun");
   const themeIconMoon = $("themeIconMoon");
 
+  const welcomeHeading = $("welcomeHeading");
+  const welcomeLead = $("welcomeLead");
   const pickDirApiBtn = $("pickDirApiBtn");
   const dirInputFallback = $("dirInputFallback");
   const dropZone = $("dropZone");
@@ -200,6 +214,136 @@
     }
   }
 
+  function isSafeRelativePath(p) {
+    if (typeof p !== "string") return false;
+    const cleaned = p.replace(/^\.\//, "");
+    if (!cleaned || cleaned.startsWith("/") || cleaned.startsWith("\\") || cleaned.includes("\\") || cleaned.includes("\0") || cleaned.includes(":")) {
+      return false;
+    }
+    return !cleaned.split("/").some((seg) => !seg || seg === "." || seg === "..");
+  }
+
+  function toSafeRelativeUrl(p) {
+    const cleaned = normalizePath(String(p || "").replace(/^\.\//, ""));
+    return "./" + cleaned.split("/").map(encodeURIComponent).join("/");
+  }
+
+  function normalizeIndexToManifest(raw) {
+    if (!raw || typeof raw !== "object") {
+      return { error: "Archive index is missing or not an object." };
+    }
+    if (raw.schemaVersion !== 1) {
+      return { error: `Unsupported archive index schema version: ${String(raw.schemaVersion)}.` };
+    }
+    if (!Array.isArray(raw.collections)) {
+      return { error: "Archive index is missing its collections list." };
+    }
+
+    const seenColIds = new Set();
+    const seenVidIds = new Set();
+    const collections = [];
+    for (const col of raw.collections) {
+      if (!col || typeof col !== "object" || !col.id || seenColIds.has(col.id)) {
+        return { error: "Archive index contains an invalid or duplicate collection entry." };
+      }
+      seenColIds.add(col.id);
+      if (!Array.isArray(col.videos)) {
+        return { error: `Collection '${col.name || col.id}' is missing its video list.` };
+      }
+      const videos = [];
+      for (const v of col.videos) {
+        if (!v || typeof v !== "object" || !v.id || seenVidIds.has(v.id)) {
+          return { error: "Archive index contains an invalid or duplicate video entry." };
+        }
+        seenVidIds.add(v.id);
+        if (!isSafeRelativePath(v.path)) {
+          return { error: `Video '${v.id}' has an unsafe or invalid relative path.` };
+        }
+        let comments = null;
+        if (v.comments && typeof v.comments === "object") {
+          const c = v.comments;
+          const safeJson = c.path && isSafeRelativePath(c.path) ? normalizePath(c.path.replace(/^\.\//, "")) : null;
+          const safeScript = c.scriptPath && isSafeRelativePath(c.scriptPath) ? normalizePath(c.scriptPath.replace(/^\.\//, "")) : null;
+          comments = {
+            path: safeJson,
+            script_path: safeScript,
+            status: c.status || "complete",
+            source: c.source || null,
+            archived_at: c.archivedAt || null,
+            root_comments: Number(c.rootComments || 0),
+            replies: Number(c.replies || 0),
+            total_text_comments: Number(c.totalTextComments || 0),
+            media_only_skipped: Number(c.mediaOnlySkipped || 0),
+            pages_retrieved: Number(c.pagesRetrieved || 0),
+            error: c.error || null,
+          };
+        }
+        videos.push({
+          id: String(v.id),
+          filename: String(v.filename || v.path.split("/").pop() || v.id),
+          relative_path: normalizePath(v.path.replace(/^\.\//, "")),
+          title: String(v.title || v.filename || v.id),
+          uploader: v.uploader || null,
+          position: Number(v.position || videos.length + 1),
+          duration_secs: typeof v.duration === "number" ? v.duration : null,
+          resolution: v.resolution || (v.width && v.height ? `${v.width}x${v.height}` : null),
+          file_size_bytes: Number(v.fileSize || 0),
+          original_size_bytes: typeof v.originalSize === "number" ? v.originalSize : null,
+          codecs: v.codec || null,
+          comments,
+        });
+      }
+      collections.push({
+        id: String(col.id),
+        name: String(col.name || col.id),
+        folder_name: String(col.folderName || col.name || col.id),
+        is_favorites: Boolean(col.isFavorites),
+        position: Number(col.position || collections.length + 1),
+        video_count: videos.length,
+        videos,
+      });
+    }
+
+    return {
+      manifest: {
+        app: "Exit TikTok",
+        schema_version: Number(raw.manifestSchemaVersion || 2),
+        index_schema_version: 1,
+        generated_at: raw.generatedAt || null,
+        archive_name: raw.archiveName || (raw.profileUsername ? `@${raw.profileUsername}` : "Exit TikTok Archive"),
+        profile_username: raw.profileUsername || "",
+        encoding_mode: raw.encodingMode || "preserve_source",
+        avoid_h265: Boolean(raw.avoidH265),
+        comments_included: Boolean(raw.commentsIncluded),
+        total_collections: collections.length,
+        total_videos: seenVidIds.size,
+        failed_videos: Number(raw.failedVideos || 0),
+        total_text_comments: Number(raw.totalTextComments || 0),
+        total_replies: Number(raw.totalReplies || 0),
+        collections,
+      },
+    };
+  }
+
+  function updateArchiveUiState() {
+    const loaded = Boolean(state.manifest);
+    if (brandBtn) brandBtn.disabled = !loaded;
+    if (menuAboutBtn) menuAboutBtn.disabled = !loaded;
+    if (returnToCurrentBtn) returnToCurrentBtn.classList.toggle("hidden", !loaded);
+    if (activeArchiveBadge) {
+      if (loaded) {
+        const label = state.manifest.profile_username
+          ? `@${state.manifest.profile_username}`
+          : (state.manifest.archive_name || "Archive loaded");
+        activeArchiveBadge.textContent = label;
+        activeArchiveBadge.classList.remove("hidden");
+      } else {
+        activeArchiveBadge.textContent = "";
+        activeArchiveBadge.classList.add("hidden");
+      }
+    }
+  }
+
   function resetLoadedArchive() {
     closePlayer();
     state.commentsCache.clear();
@@ -208,9 +352,9 @@
     state.fileMap = new Map();
     state.manifest = null;
     state.currentCollection = null;
-    state.autoFetchBase = null;
-    if (brandBtn) brandBtn.disabled = true;
+    state.sourceMode = "none";
     setArchiveNotice("");
+    updateArchiveUiState();
   }
 
   const VIDEO_EXT_RE = /\.(mp4|m4v|webm|mov|m4a|mp3)$/i;
@@ -316,23 +460,30 @@
 
   // Zero-copy Drag-and-Drop directory handling (works on welcome screen & when switching archives)
   let dragDepth = 0;
+  function isManualLoaderVisible() {
+    return welcomeView && !welcomeView.classList.contains("hidden");
+  }
   function handleDragEnter(e) {
+    if (!isManualLoaderVisible()) return;
     e.preventDefault();
     dragDepth += 1;
     if (dropZone) dropZone.classList.add("is-dragover");
   }
   function handleDragOver(e) {
+    if (!isManualLoaderVisible()) return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
     if (dropZone) dropZone.classList.add("is-dragover");
   }
   function handleDragLeave(e) {
+    if (!isManualLoaderVisible()) return;
     e.preventDefault();
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0 && dropZone) dropZone.classList.remove("is-dragover");
   }
 
   async function handleArchiveDrop(e) {
+    if (!isManualLoaderVisible()) return;
     e.preventDefault();
     dragDepth = 0;
     if (dropZone) dropZone.classList.remove("is-dragover");
@@ -453,54 +604,81 @@
   }
 
   async function loadArchiveFromMap(map, mySeq, droppedFolderName) {
-    // Find manifest.json at root or one folder deep
+    // Prefer archive-index.js when opening a newer archive manually; fall back to manifest.json.
+    let indexKey = null;
     let manifestKey = null;
-    let basePrefix = "";
     for (const key of map.keys()) {
+      if (key === "archive-index.js" || key.endsWith("/archive-index.js")) {
+        if (!indexKey || key.length < indexKey.length) indexKey = key;
+      }
       if (key === "manifest.json" || key.endsWith("/manifest.json")) {
-        if (!manifestKey || key.length < manifestKey.length) {
-          manifestKey = key;
-        }
+        if (!manifestKey || key.length < manifestKey.length) manifestKey = key;
       }
     }
 
-    if (!manifestKey) {
+    if (!manifestKey && !indexKey) {
       // Optional convenience: support dropping the `collections/` directory directly
       const fallback = buildFallbackManifestFromCollectionsFolder(map, droppedFolderName);
       if (fallback) {
         resetLoadedArchive();
+        state.sourceMode = "manual";
         state.manifest = fallback;
         state.fileMap = map;
         setArchiveNotice(
-          "Loaded directly from a collections folder without manifest.json. Metadata, codecs, and archived comments are unavailable — drop the full Exit-TikTok-Archive folder for full details."
+          "Loaded directly from a collections folder without archive-index.js or manifest.json. Metadata, codecs, and archived comments are unavailable — open the full Exit-TikTok-Archive folder for full details."
         );
+        updateArchiveUiState();
         renderCollections();
         showView("collections");
-        changeFolderBtn.classList.remove("hidden");
         return;
       }
       showError(
-        "This doesn't look like an Exit TikTok archive. Please drop the extracted archive folder containing manifest.json and collections/."
+        "This doesn't look like an Exit TikTok archive. Please select or drop the extracted archive folder containing archive-index.js or manifest.json and collections/."
       );
       return;
     }
 
-    const slash = manifestKey.lastIndexOf("/");
-    basePrefix = slash !== -1 ? manifestKey.slice(0, slash + 1) : "";
-
-    let manifest;
-    try {
-      const file = await getFileFromEntry(map.get(manifestKey));
-      if (mySeq !== state.archiveLoadSeq) return;
-      const text = await file.text();
-      manifest = JSON.parse(text);
-    } catch (_) {
-      showError("manifest.json could not be parsed. Make sure the archive was extracted completely.");
-      return;
+    let manifest = null;
+    let basePrefix = "";
+    if (manifestKey) {
+      const slash = manifestKey.lastIndexOf("/");
+      basePrefix = slash !== -1 ? manifestKey.slice(0, slash + 1) : "";
+      try {
+        const file = await getFileFromEntry(map.get(manifestKey));
+        if (mySeq !== state.archiveLoadSeq) return;
+        const text = await file.text();
+        manifest = JSON.parse(text);
+      } catch (_) {
+        showError("manifest.json could not be parsed. Make sure the archive was extracted completely.");
+        return;
+      }
+    } else if (indexKey) {
+      const slash = indexKey.lastIndexOf("/");
+      basePrefix = slash !== -1 ? indexKey.slice(0, slash + 1) : "";
+      try {
+        const file = await getFileFromEntry(map.get(indexKey));
+        if (mySeq !== state.archiveLoadSeq) return;
+        const text = await file.text();
+        const trimmed = text.trim();
+        const prefix = "window.ExitTikTokArchive = ";
+        if (!trimmed.startsWith(prefix) || !trimmed.endsWith(";")) {
+          throw new Error("bad format");
+        }
+        const parsed = JSON.parse(trimmed.slice(prefix.length, -1));
+        const normalized = normalizeIndexToManifest(parsed);
+        if (normalized.error) {
+          showError(normalized.error);
+          return;
+        }
+        manifest = normalized.manifest;
+      } catch (_) {
+        showError("archive-index.js could not be parsed. Make sure the archive was extracted completely.");
+        return;
+      }
     }
 
     if (!manifest || !Array.isArray(manifest.collections)) {
-      showError("manifest.json has an unexpected format.");
+      showError("The archive index has an unexpected format.");
       return;
     }
 
@@ -514,34 +692,49 @@
     }
 
     resetLoadedArchive();
+    state.sourceMode = "manual";
     state.manifest = manifest;
     state.fileMap = normalizedMap;
+    updateArchiveUiState();
     renderCollections();
     showView("collections");
-    changeFolderBtn.classList.remove("hidden");
   }
 
-  // Method 1: Attempt automatic same-directory manifest discovery where browser security permits.
-  // On standard file:// documents in Firefox/Chrome/Edge, opaque-origin rules reject fetch('./manifest.json')
-  // and this cleanly leaves the drag-and-drop welcome screen ready without scary errors.
-  async function tryAutoLoadManifest() {
-    if (window.location.protocol === "file:") {
-      // Still try silently in case the browser allows relative file reads
+  // Primary automatic startup: consume classic <script src="./archive-index.js"> directly.
+  // Never calls fetch(), showDirectoryPicker(), or webkitdirectory on boot.
+  function bootstrapFromArchiveIndex() {
+    if (typeof window.ExitTikTokArchive === "undefined") {
+      // Older archive without archive-index.js (or file missing): offer optional manual open.
+      if (welcomeHeading) welcomeHeading.textContent = "Open an offline archive";
+      if (welcomeLead) {
+        welcomeLead.textContent =
+          "This folder does not include archive-index.js (typical for archives created before automatic loading). Open the extracted archive folder below to browse and watch your videos without copying any files.";
+      }
+      showView("welcome");
+      return;
     }
-    try {
-      const resp = await fetch("./manifest.json", { cache: "no-store" });
-      if (!resp.ok) return;
-      const manifest = await resp.json();
-      if (!manifest || !Array.isArray(manifest.collections)) return;
-      resetLoadedArchive();
-      state.autoFetchBase = "./";
-      state.manifest = manifest;
-      renderCollections();
-      showView("collections");
-      changeFolderBtn.classList.remove("hidden");
-    } catch (_) {
-      // Expected under browser file:// security restrictions; user can drag-and-drop the folder.
+
+    const result = normalizeIndexToManifest(window.ExitTikTokArchive);
+    if (result.error) {
+      if (welcomeHeading) welcomeHeading.textContent = "Archive index could not be loaded";
+      showError(result.error);
+      showView("welcome");
+      return;
     }
+
+    if (!result.manifest.collections.length) {
+      if (welcomeHeading) welcomeHeading.textContent = "This archive is empty";
+      showError("archive-index.js loaded successfully, but no Collections were listed in this archive.");
+      showView("welcome");
+      return;
+    }
+
+    resetLoadedArchive();
+    state.sourceMode = "direct";
+    state.manifest = result.manifest;
+    updateArchiveUiState();
+    renderCollections();
+    showView("collections");
   }
 
   function showView(view) {
@@ -568,14 +761,155 @@
     showView("collections");
   });
 
-  backToCollectionsBtn.addEventListener("click", () => {
+  // Top-bar archive menu (disclosure/menu keyboard pattern)
+  function isArchiveMenuOpen() {
+    return archiveMenu && !archiveMenu.classList.contains("hidden");
+  }
+  function setArchiveMenuOpen(open, focusFirst = false) {
+    if (!archiveMenu || !archiveMenuBtn) return;
+    archiveMenu.classList.toggle("hidden", !open);
+    archiveMenuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open && focusFirst) {
+      const first = archiveMenu.querySelector(".menu-item:not([disabled])");
+      if (first) first.focus();
+    }
+  }
+  if (archiveMenuBtn) {
+    archiveMenuBtn.addEventListener("click", () => {
+      setArchiveMenuOpen(!isArchiveMenuOpen(), false);
+    });
+    archiveMenuBtn.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        setArchiveMenuOpen(true, true);
+      } else if (e.key === "Escape" && isArchiveMenuOpen()) {
+        e.preventDefault();
+        setArchiveMenuOpen(false);
+      }
+    });
+  }
+  if (archiveMenu) {
+    archiveMenu.addEventListener("keydown", (e) => {
+      const items = Array.from(archiveMenu.querySelectorAll(".menu-item:not([disabled])"));
+      const idx = items.indexOf(document.activeElement);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setArchiveMenuOpen(false);
+        archiveMenuBtn.focus();
+      } else if (e.key === "ArrowDown" && items.length) {
+        e.preventDefault();
+        items[(idx + 1) % items.length].focus();
+      } else if (e.key === "ArrowUp" && items.length) {
+        e.preventDefault();
+        items[(idx <= 0 ? items.length : idx) - 1].focus();
+      } else if (e.key === "Tab") {
+        setArchiveMenuOpen(false);
+      }
+    });
+  }
+  document.addEventListener("click", (e) => {
+    if (!isArchiveMenuOpen()) return;
+    if (!archiveMenu.contains(e.target) && !archiveMenuBtn.contains(e.target)) {
+      setArchiveMenuOpen(false);
+    }
+  });
+
+  function openInfoModal(title, renderFn) {
+    setArchiveMenuOpen(false);
+    state.infoModalPreviousFocus = document.activeElement;
+    infoModalTitle.textContent = title;
+    infoModalBody.innerHTML = "";
+    renderFn(infoModalBody);
+    infoModalOverlay.classList.remove("hidden");
+    if (headerEl) headerEl.inert = true;
+    if (mainEl) mainEl.inert = true;
+    closeInfoModalBtn.focus();
+  }
+
+  function closeInfoModal() {
+    if (!infoModalOverlay || infoModalOverlay.classList.contains("hidden")) return;
+    infoModalOverlay.classList.add("hidden");
+    if (headerEl) headerEl.inert = false;
+    if (mainEl) mainEl.inert = false;
+    if (state.infoModalPreviousFocus && typeof state.infoModalPreviousFocus.focus === "function") {
+      state.infoModalPreviousFocus.focus();
+    }
+    state.infoModalPreviousFocus = null;
+  }
+
+  closeInfoModalBtn.addEventListener("click", closeInfoModal);
+  infoModalOverlay.addEventListener("click", (e) => {
+    if (e.target === infoModalOverlay) closeInfoModal();
+  });
+
+  menuOpenArchiveBtn.addEventListener("click", () => {
+    setArchiveMenuOpen(false);
+    closePlayer();
+    clearError();
+    if (welcomeHeading) welcomeHeading.textContent = "Open another archive";
+    showView("welcome");
+  });
+
+  menuAboutBtn.addEventListener("click", () => {
+    const m = state.manifest;
+    if (!m) return;
+    openInfoModal("About this archive", (body) => {
+      const dl = document.createElement("dl");
+      dl.className = "info-dl";
+      const rows = [
+        ["Archive", m.archive_name || (m.profile_username ? `@${m.profile_username}` : "Exit TikTok Archive")],
+        ["Profile", m.profile_username ? `@${m.profile_username}` : "—"],
+        ["Collections", String(m.total_collections)],
+        ["Videos", String(m.total_videos)],
+        ["Comments", m.comments_included ? `${Number(m.total_text_comments || 0).toLocaleString()} text comments` : "Not included"],
+        ["Encoding mode", String(m.encoding_mode || "preserve_source").replace("_", " ")],
+        ["H.264 compatibility", m.avoid_h265 ? "Enabled" : "Default"],
+        ["Generated", m.generated_at ? formatCommentDate(m.generated_at) || m.generated_at : "—"],
+        ["Loading mode", state.sourceMode === "direct" ? "Automatic (archive-index.js)" : "Manual folder selection"],
+      ];
+      for (const [k, v] of rows) {
+        const dt = document.createElement("dt");
+        dt.textContent = k;
+        const dd = document.createElement("dd");
+        dd.textContent = v;
+        dl.append(dt, dd);
+      }
+      body.appendChild(dl);
+    });
+  });
+
+  menuHelpBtn.addEventListener("click", () => {
+    openInfoModal("Offline viewer help", (body) => {
+      const intro = document.createElement("p");
+      intro.textContent =
+        "Extracted Exit TikTok archives load automatically via archive-index.js when you open index.html. Videos play directly from disk with zero copying and zero internet access.";
+      const list = document.createElement("ul");
+      list.className = "info-list";
+      const tips = [
+        "Scroll wheel / swipe up or down: next or previous video.",
+        "ArrowDown / ArrowUp (or J / K): next or previous video.",
+        "Space: play or pause.",
+        "C: show or hide archived comments.",
+        "F: toggle fullscreen.",
+        "M: mute or unmute.",
+        "Escape: close comments drawer (mobile), dialogs, or player.",
+      ];
+      for (const t of tips) {
+        const li = document.createElement("li");
+        li.textContent = t;
+        list.appendChild(li);
+      }
+      body.append(intro, list);
+    });
+  });
+
+  returnToCurrentBtn.addEventListener("click", () => {
+    if (!state.manifest) return;
     showView("collections");
   });
 
-  changeFolderBtn.addEventListener("click", () => {
-    closePlayer();
-    clearError();
-    showView("welcome");
+  backToCollectionsBtn.addEventListener("click", () => {
+    showView("collections");
   });
 
   function renderCollections() {
@@ -892,10 +1226,13 @@
     loadCommentsForVideo(v, mySeq);
 
     const rel = normalizePath(v.relative_path || "");
-    let url = null;
-    if (state.autoFetchBase) {
-      url = state.autoFetchBase + rel.split("/").map(encodeURIComponent).join("/");
-      videoEl.src = url;
+    if (state.sourceMode === "direct") {
+      // Direct native browser playback from relative path (no fetch, no ArrayBuffer, no Blob copy)
+      if (!isSafeRelativePath(rel)) {
+        showPlaybackError(v, "Video path is invalid or unsafe.");
+        return;
+      }
+      videoEl.src = toSafeRelativeUrl(rel);
     } else {
       const entry = state.fileMap.get(rel);
       if (!entry) {
@@ -904,7 +1241,7 @@
       }
       const file = await getFileFromEntry(entry);
       if (!file || mySeq !== state.loadSeq) return;
-      url = URL.createObjectURL(file);
+      const url = URL.createObjectURL(file);
       state.activeObjectUrl = url;
       videoEl.src = url;
     }
@@ -971,6 +1308,41 @@
     state.commentsCache.set(key, val);
   }
 
+  function loadCommentScriptLazy(videoId, scriptRelPath) {
+    return new Promise((resolve, reject) => {
+      if (!isSafeRelativePath(scriptRelPath)) {
+        reject(new Error("unsafe path"));
+        return;
+      }
+      const existing = window.ExitTikTokComments && window.ExitTikTokComments[videoId];
+      if (existing) {
+        delete window.ExitTikTokComments[videoId];
+        resolve(existing);
+        return;
+      }
+      const script = document.createElement("script");
+      script.src = toSafeRelativeUrl(scriptRelPath);
+      script.async = true;
+      script.onload = () => {
+        const data = window.ExitTikTokComments && window.ExitTikTokComments[videoId];
+        if (window.ExitTikTokComments && Object.prototype.hasOwnProperty.call(window.ExitTikTokComments, videoId)) {
+          delete window.ExitTikTokComments[videoId];
+        }
+        script.remove();
+        if (data && typeof data === "object") {
+          resolve(data);
+        } else {
+          reject(new Error("missing payload"));
+        }
+      };
+      script.onerror = () => {
+        script.remove();
+        reject(new Error("script load failed"));
+      };
+      document.head.appendChild(script);
+    });
+  }
+
   async function loadCommentsForVideo(video, seq) {
     const meta = video.comments || null;
     state.currentCommentMeta = meta;
@@ -993,7 +1365,7 @@
     updateCommentsButtonLabel(total.toLocaleString());
     commentsCountLabel.textContent = total.toLocaleString();
 
-    if (!meta.path) {
+    if (!meta.path && !meta.script_path) {
       if (meta.status === "disabled") {
         setStatusBadge("Disabled", "cmt-status-muted");
         renderEmptyCommentMessage("Comments are disabled on this TikTok video.");
@@ -1018,14 +1390,18 @@
     }
 
     renderEmptyCommentMessage("Loading archived comments...");
-    const rel = normalizePath(meta.path);
     try {
-      let text;
-      if (state.autoFetchBase) {
-        const resp = await fetch(state.autoFetchBase + rel.split("/").map(encodeURIComponent).join("/"), { cache: "no-store" });
-        if (!resp.ok) throw new Error("missing");
-        text = await resp.text();
+      let parsed;
+      if (state.sourceMode === "direct") {
+        const scriptRel = normalizePath(meta.script_path || "");
+        if (!scriptRel) {
+          setStatusBadge("Not archived", "cmt-status-muted");
+          renderEmptyCommentMessage("No offline comment script was bundled for this video.");
+          return;
+        }
+        parsed = await loadCommentScriptLazy(video.id, scriptRel);
       } else {
+        const rel = normalizePath(meta.path || "");
         const entry = state.fileMap.get(rel);
         if (!entry) {
           setStatusBadge("Missing file", "cmt-status-failed");
@@ -1033,9 +1409,9 @@
           return;
         }
         const file = await getFileFromEntry(entry);
-        text = await file.text();
+        const text = await file.text();
+        parsed = JSON.parse(text);
       }
-      const parsed = JSON.parse(text);
       if (seq !== state.loadSeq) return;
       cacheSet(video.id, parsed);
       state.currentCommentArchive = parsed;
@@ -1043,7 +1419,7 @@
     } catch (_) {
       if (seq !== state.loadSeq) return;
       setStatusBadge("Error", "cmt-status-failed");
-      renderEmptyCommentMessage("Could not read the archived comments JSON file.");
+      renderEmptyCommentMessage("Could not load the archived comments file.");
     }
   }
 
@@ -1457,8 +1833,15 @@
     });
   }
 
-  // Keyboard navigation & focus trap inside modal player dialog (WAI-ARIA APG)
+  // Keyboard navigation & focus trap inside modal dialogs (WAI-ARIA APG)
   window.addEventListener("keydown", (e) => {
+    if (infoModalOverlay && !infoModalOverlay.classList.contains("hidden")) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeInfoModal();
+      }
+      return;
+    }
     if (playerOverlay.classList.contains("hidden")) return;
 
     if (e.key === "Tab") {
@@ -1514,6 +1897,6 @@
     }
   });
 
-  // Attempt safe automatic loading where browser security permits.
-  tryAutoLoadManifest();
+  // Automatic startup via classic ./archive-index.js (no folder picker, no fetch, no drag-and-drop required).
+  bootstrapFromArchiveIndex();
 })();

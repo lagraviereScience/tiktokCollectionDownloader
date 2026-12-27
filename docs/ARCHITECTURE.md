@@ -53,6 +53,20 @@ On container startup, `recover_interrupted_jobs()` resets any job in `discoverin
 - Videos interrupted mid-`fetching` comments revert to `pending`.
 - Completed videos remain `completed` so work is never duplicated.
 
+## Automatic LocalApp Archive Discovery (`v0.11.0`)
+- **Why classic `<script>` instead of `fetch()` or directory enumeration**: Browsers block runtime directory enumeration and `fetch('./manifest.json')` under `file://` opaque origins. Because Exit TikTok knows every Collection, video, and comment path when building the ZIP, it emits a classic static bootstrap script alongside `manifest.json`.
+- **Generated `archive-index.js` (`src/archives/zip_builder.rs`)**:
+  - Derived directly from `ArchiveManifest` with `schemaVersion: 1`, `archiveName`, `generatedAt`, profile/encoding metadata, counts, and per-Collection video entries using strictly relative `./collections/...` paths (never absolute paths, `../`, `:`, or external URLs).
+  - Validated for unique Collection IDs, unique video IDs, safe relative paths, and valid JSON serialization before writing. Escapes `</`, `<!--`, `\u2028`, and `\u2029` (`escape_json_for_js()`) so untrusted titles/metadata can never break out of `<script>`.
+  - `validate_archive_zip()` re-opens `archive.zip.part` and verifies `archive-index.js`, `manifest.json`, `index.html`, every video, every `comments/<video_id>.json`, and every `comments/<video_id>.js` wrapper exist before atomic publish.
+- **Direct relative video playback & lazy comment scripts (`offline-viewer/`)**:
+  - `index.html` loads `<script src="./archive-index.js"></script>` before `assets/js/app.js` and runs a tiny synchronous `<head>` theme init script to prevent light-mode flash/transition artifacts.
+  - On startup, `bootstrapFromArchiveIndex()` validates `window.ExitTikTokArchive`, sets `sourceMode = "direct"`, and immediately opens the Collections overview without calling `showDirectoryPicker()`, `webkitdirectory`, or `fetch()`.
+  - Videos play via native `videoEl.src = toSafeRelativeUrl(video.path)` (encoding path segments like `#`/`?`/spaces), letting the browser buffer/seek directly from disk with zero copying or full-file memory allocation.
+  - Comments lazy-load on demand via classic `<script src="./comments/<video_id>.js">` (`(window.ExitTikTokComments = window.ExitTikTokComments || {})[id] = ...;`), then remove the `<script>` tag and global property into the bounded 25-video LRU cache. All comment text is rendered strictly via `textContent`.
+- **Optional Menu & legacy compatibility**:
+  - Top-right **Menu** dropdown (`Open another archive...`, `About this archive`, `Help`) keeps drag-and-drop and folder-picker loaders available strictly as optional actions (and automatically activates as a friendly fallback for older archives lacking `archive-index.js`). Drag-and-drop handlers only activate while the manual loader view is visible.
+
 ## Remembered TikTok Profiles (`v0.10.0`)
 - Stored per authenticated user in SQLite table `user_recent_profiles` (`UNIQUE(user_id, profile_url)`, `FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE`, indexed on `(user_id, last_used_at DESC)`).
 - API endpoints (`src/api/recent_profiles.rs`):

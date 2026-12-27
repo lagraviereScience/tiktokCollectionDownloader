@@ -5,25 +5,62 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
     <title>Exit TikTok — Offline Archive</title>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("exit-tiktok-offline-theme");
+          if (t !== "light" && t !== "dark") {
+            t = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+          }
+          document.documentElement.setAttribute("data-theme", t);
+        } catch (_) {}
+      })();
+    </script>
     <link rel="stylesheet" href="assets/css/app.css" />
   </head>
   <body>
     <a class="skip-link" href="#app">Skip to main content</a>
     <header class="topbar">
-      <button id="brandBtn" class="brand" type="button" aria-label="Exit TikTok Archive — back to collections" disabled>
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-            <path d="M21 8v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2Z" />
-            <path d="m10 11 5 3-5 3v-6Z" />
-          </svg>
-        </span>
-        <span>Exit TikTok Archive</span>
-      </button>
+      <div class="brand-cluster">
+        <button id="brandBtn" class="brand" type="button" aria-label="Exit TikTok Archive — back to collections" disabled>
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M21 8v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2Z" />
+              <path d="m10 11 5 3-5 3v-6Z" />
+            </svg>
+          </span>
+          <span>Exit TikTok Archive</span>
+        </button>
+        <span id="activeArchiveBadge" class="active-archive-badge hidden"></span>
+      </div>
 
       <div class="topbar-actions">
-        <button id="changeFolderBtn" class="btn btn-ghost hidden" type="button">
-          Open another folder
-        </button>
+        <div class="menu-wrap">
+          <button
+            id="archiveMenuBtn"
+            class="btn btn-secondary menu-trigger"
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="archiveMenu"
+          >
+            Menu
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+          <div id="archiveMenu" class="menu-popover hidden" role="menu" aria-label="Archive menu">
+            <button id="menuOpenArchiveBtn" class="menu-item" type="button" role="menuitem">
+              Open another archive...
+            </button>
+            <button id="menuAboutBtn" class="menu-item" type="button" role="menuitem" disabled>
+              About this archive
+            </button>
+            <button id="menuHelpBtn" class="menu-item" type="button" role="menuitem">
+              Help
+            </button>
+          </div>
+        </div>
         <button id="themeToggle" class="icon-btn" type="button" aria-label="Switch to light theme">
           <svg id="themeIconSun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
             <circle cx="12" cy="12" r="4" />
@@ -37,12 +74,12 @@
     </header>
 
     <main id="app" class="container" tabindex="-1">
-      <!-- View 1: Landing / Drop Zone & Folder Picker -->
-      <section id="welcomeView" class="welcome">
+      <!-- View 1: Optional Manual Archive Loader / Legacy Fallback -->
+      <section id="welcomeView" class="welcome hidden">
         <div class="welcome-card">
-          <h1>Welcome to your offline archive</h1>
-          <p class="lead">
-            Open your archive by dropping its extracted folder here. Everything plays directly from disk with no server, no copying, and no internet connection required.
+          <h1 id="welcomeHeading">Open an offline archive</h1>
+          <p id="welcomeLead" class="lead">
+            New Exit TikTok archives open automatically when you double-click <code>index.html</code>. If this is an older archive without <code>archive-index.js</code>, or you want to switch to another folder, open it below.
           </p>
 
           <div id="dropZone" class="drop-zone" role="region" aria-label="Drop extracted Exit TikTok archive folder">
@@ -51,13 +88,13 @@
               <polyline points="17 8 12 3 7 8" />
               <line x1="12" y1="3" x2="12" y2="15" />
             </svg>
-            <strong class="drop-zone-title">Drop your extracted Exit TikTok archive folder here.</strong>
-            <span class="drop-zone-sub">Reads <code>manifest.json</code>, <code>collections/</code>, and <code>comments/</code> directly without copying any videos.</span>
+            <strong class="drop-zone-title">Drop an extracted Exit TikTok archive folder here.</strong>
+            <span class="drop-zone-sub">Reads <code>archive-index.js</code> or <code>manifest.json</code>, <code>collections/</code>, and <code>comments/</code> directly without copying any videos.</span>
             <span id="dropStatus" class="drop-status hidden" role="status" aria-live="polite"></span>
           </div>
 
           <p class="note">
-            Because browsers block direct local <code>file://</code> folder enumeration automatically, drag the folder once (or use the selector below) to grant read-only access.
+            Files are accessed read-only in their existing folder — nothing is copied or uploaded.
           </p>
 
           <div class="welcome-actions">
@@ -68,6 +105,9 @@
             <label class="btn btn-secondary dir-fallback-label" for="dirInputFallback">
               Choose folder (compatibility mode)
             </label>
+            <button id="returnToCurrentBtn" class="btn btn-ghost hidden" type="button">
+              Back to current archive
+            </button>
           </div>
 
           <p id="welcomeError" class="error-box hidden" role="alert"></p>
@@ -278,6 +318,23 @@
       </div>
     </section>
 
+    <!-- Optional Info Dialogs (About / Help) -->
+    <div id="infoModalOverlay" class="info-modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="infoModalTitle">
+      <div class="info-modal-card">
+        <div class="info-modal-head">
+          <h2 id="infoModalTitle">About this archive</h2>
+          <button id="closeInfoModalBtn" class="icon-btn" type="button" aria-label="Close dialog">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+        <div id="infoModalBody" class="info-modal-body"></div>
+      </div>
+    </div>
+
+    <script src="./archive-index.js"></script>
     <script src="assets/js/app.js"></script>
   </body>
 </html>

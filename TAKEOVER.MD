@@ -9,25 +9,25 @@ Mandatory stack implemented:
 - Offline viewer: Self-contained HTML/CSS/JS inside every ZIP (zero external network calls)
 - Downloading: `yt-dlp` 2026.12.12 with `curl_cffi` impersonation (`tiktok:collection` extractor)
 - Media processing: `ffmpeg` + `ffprobe` (5.1.9 in container)
-- Deployment: Multi-stage Docker image (`exit-tiktok:0.10.0`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `209`, existing Traefik (`https://tiktok.kouskous.stream`)
+- Deployment: Multi-stage Docker image (`exit-tiktok:0.11.0`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `209`, existing Traefik (`https://tiktok.kouskous.stream`)
 
 ## B. Current project status
-- Overall status: Deployed & live (`exit-tiktok:0.10.0` healthy)
-- Current phase: v0.10.0 account-scoped recent TikTok profiles, WAI-ARIA APG combobox autocomplete, and WCAG 2.2 AA accessibility audit/remediation deployed and verified live
-- Main frontend: Updated (`ProfileUrlCombobox.svelte`, WCAG 2.2 AA fixes across all views, `impeccable detect` returns `[]`), live verified
-- Backend: Updated (`src/api/recent_profiles.rs`, `src/database.rs`, `src/api/discovery.rs`, `src/config.rs`, `src/api/auth.rs`, `src/main.rs`); 49/49 release unit tests passing
-- Offline application: WCAG 2.2 AA remediation (modal focus trap/restore, `inert`, accessible table & play buttons, dynamic toggle labels, slider `aria-valuetext`, `aria-expanded`/`aria-controls` on replies, contrast & border fixes, reduced motion, 320px reflow), verified zero external URLs
-- Docker deployment: Built locally (`exit-tiktok:0.10.0`, `1eb406b3fe96`, `715.9MB`), deployed via Portainer (stack `209`), container healthy with RTX 4060 Ti NVENC active
+- Overall status: Deployed & live (`exit-tiktok:0.11.0` healthy)
+- Current phase: v0.11.0 automatic zero-click LocalApp loading (`archive-index.js`, lazy classic-script `comments/<video_id>.js`, direct relative `<video src>` playback, optional top-right **Menu**, legacy fallback) deployed and verified live (including real Mozilla Firefox 153.9.0esr `file://` screenshot tests)
+- Main frontend: Unchanged from `0.10.0` (WCAG 2.2 AA hardened, `impeccable detect` returns `[]`)
+- Backend: Updated (`src/archives/zip_builder.rs`); 50/50 release unit tests passing
+- Offline application: Loads `./archive-index.js` automatically on boot (no folder picker, no drag-and-drop, no server, no copying), plays videos directly via relative paths, lazy-loads comments via classic `./comments/<video_id>.js`, keeps `manifest.json` and `comments/*.json` for interoperability, synchronous `<head>` theme init fixes light-mode flash, verified zero external URLs
+- Docker deployment: Built locally (`exit-tiktok:0.11.0`, `8a96f165c1a4`, `716.1MB`), deployed via Portainer (stack `209`), container healthy with RTX 4060 Ti NVENC active
 
 ## C. Repository information
 - Repository location: `/home/mrjay/Desktop/apps/myrepo/tiktokCollectionDownloader`
 - Current branch: `main`
 - Remote: `origin` (`git@github.com:lagraviereScience/tiktokCollectionDownloader.git`)
 - Base commit: `d211a67` (`Initial commit`)
-- Previous commits: `ac75d42` (`0.9.0`), `ba61b69` (`0.8.0`), `fec8dd9`, `a5e9169` (`0.7.0`), `e72952b` (`0.6.0`), `a045ac5` (`0.5.0`), `c4b96c9` (`0.4.0`), `0a3aaf0` (`0.3.1`), `659a095` (`0.3.0`), `11402b3` (`0.2.1`)
+- Previous commits: `8e0dd0b` (`0.10.0`), `ac75d42` (`0.9.0`), `ba61b69` (`0.8.0`), `fec8dd9`, `a5e9169` (`0.7.0`), `e72952b` (`0.6.0`), `a045ac5` (`0.5.0`), `c4b96c9` (`0.4.0`), `0a3aaf0` (`0.3.1`), `659a095` (`0.3.0`), `11402b3` (`0.2.1`)
 - Latest pushed commit on `origin/main`: synchronized via permanent `~/.ssh/config` `Host github.com` block
 - Git identity: `JL <noneOfYa@business>` (preserved)
-- Working tree: Clean after committing v0.10.0 changes
+- Working tree: Clean after committing v0.11.0 changes
 
 ## D. Completed work
 - **Backend (`src/`)**:
@@ -68,16 +68,23 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 | Test area | Status | Details |
 |---|---|---|
 | Backend compilation | Passed | `cargo build --release` in Docker builder stage |
-| Backend unit tests | Passed | 49/49 passed via `cargo test --release` in Docker (`exit-tiktok:0.10.0`) |
+| Backend unit tests | Passed | 50/50 passed via `cargo test --release` in Docker (`exit-tiktok:0.11.0`) |
 | Frontend build | Passed | `npm run build` in `node:22-alpine` |
 | Encoding tests | Passed | Unit tests + live FFmpeg portrait test (`normal` & `aggressive`) |
 | Download integration | Partial | Live discovery of 14 Collections verified via API & `yt-dlp --flat-playlist`; full multi-video ZIP download job not yet executed end-to-end |
 | Offline app | Partial | Static audit confirmed zero external URLs; interactive browser `file://` walkthrough not yet run |
 | Security checks | Passed | SSRF blocked (`400`), short password rejected (`400`), 6-char simple password accepted (`201`), HTTP-only cookie verified, `cap_drop: ALL`, non-root user `1000:1000` |
-| Docker build | Passed | `exit-tiktok:0.10.0` (`1eb406b3fe96`, `715.9MB`) |
+| Docker build | Passed | `exit-tiktok:0.11.0` (`8a96f165c1a4`, `716.1MB`) |
 | Portainer deployment | Passed | Stack `209` (`exit-tiktok`), container `Up (healthy)`, `/api/health` returns `{"database":true,"service":"exit-tiktok","status":"ok"}` |
 
 ## J. Known bugs and blockers
+- **0.11.0 shipped (2026-12-27)**:
+  - **Automatic LocalApp loading via `archive-index.js` (`src/archives/zip_builder.rs`)**: every new ZIP emits `archive-index.js` (`window.ExitTikTokArchive = ...;`) derived from `ArchiveManifest` with strictly relative `./collections/...` paths, unique ID checks, safe path checks (rejecting leading `/`, `\`, `\0`, `..`, `:`), and `escape_json_for_js()` escaping `</`, `<!--`, `\u{2028}`, `\u{2029}`.
+  - **Lazy classic-script comments (`comments/<video_id>.js`)**: emitted alongside preserved `comments/<video_id>.json` so LocalApp lazy-loads comments on demand under `file://` without `fetch()` or CORS issues, caching up to 25 videos and deleting the temporary global reference + `<script>` node after load.
+  - **Direct native video playback & optional top Menu (`offline-viewer/`)**: `index.html` loads `./archive-index.js` before `assets/js/app.js`, validates the index, and streams videos directly via `videoEl.src = toSafeRelativeUrl(video.path)` (zero file copy / Blob / ArrayBuffer). Top-right **Menu** houses **Open another archive...**, **About this archive**, and **Help**. Missing `archive-index.js` (older ZIPs) falls back gracefully to the manual folder loader. Drag-and-drop listeners activate only while the manual loader view is visible.
+  - **Real Firefox `file://` visual verification**: tested with `Mozilla Firefox 153.9.0esr --headless --screenshot` under `file://` — confirmed instant auto-load into Collections AND graceful legacy fallback. Visual inspection caught a light-mode dark transition flash on the `Menu` button, fixed with a synchronous `<head>` theme init script; stacked `Favorites` badge above title (`display: table`).
+  - **Live production job recovery**: active job `e610a993-c521-4b6d-bac2-38b7ae0bc717` (`3,037/3,039` videos completed, `1,386` comment sets / `381,510` comments completed) cleanly recovered on startup so it will finish its remaining comments and package the final ZIP with the new `0.11.0` automatic `archive-index.js` LocalApp.
+  - **Remaining browser checks**: Chrome, Chromium, Edge, and Windows Firefox interactive `file://` playback tests were unavailable on this headless Linux host (only Firefox 153.9.0esr is installed).
 - **0.10.0 shipped (2026-12-27)**:
   - **Remembered TikTok profiles (`src/api/recent_profiles.rs`, `src/database.rs`, `src/api/discovery.rs`, `src/config.rs`)**: new `user_recent_profiles` SQLite table (`UNIQUE(user_id, profile_url)`, `ON DELETE CASCADE`), `GET/POST/DELETE /api/profiles/recent` + `DELETE /api/profiles/recent/:id`, strict `validate_profile_url()` normalization/SSRF protection, `MAX_RECENT_PROFILES=20`, most-recently-used ordering, records valid submissions on discovery success and transient `BadGateway`.
   - **Accessible autocomplete (`ProfileUrlCombobox.svelte`)**: WAI-ARIA APG editable combobox with listbox (`role="combobox"`, `aria-activedescendant`, `scrollIntoView`, `ArrowUp`/`ArrowDown`/`Enter`/`Escape`/`Tab`, live client-side filtering on username/URL/display name, no auto-submit on selection, sibling remove buttons, inline confirm clear history).
@@ -135,7 +142,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 
 ## K. Deployment status
 - Dockerfile: Exists (`Dockerfile`)
-- Local image: Built (`exit-tiktok:0.10.0`, `1eb406b3fe96`, `715.9MB`)
+- Local image: Built (`exit-tiktok:0.11.0`, `8a96f165c1a4`, `716.1MB`)
 - Compose file: Exists (`docker-compose.yml`, `pull_policy: never`, no `build:` directive)
 - Portainer stack: Created (`209`, name `exit-tiktok`, endpoint `6`)
 - Traefik: Configured via labels on existing `traefik_public` network (Traefik stack `7` modified 2026-12-23: ACME challenge type only)
@@ -163,7 +170,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 
 ## O. Handoff metadata
 - Date: 2026-12-27
-- Reason: v0.10.0 remembered TikTok profiles, WAI-ARIA APG combobox autocomplete, and WCAG 2.2 AA audit/remediation built, deployed via Portainer stack `209`, verified live, committed, and pushed via permanent SSH config
+- Reason: v0.11.0 automatic LocalApp loading via archive-index.js, lazy comment scripts, direct relative playback, and optional top Menu built, verified in Firefox 153.9.0esr file://, deployed via Portainer stack `209`, committed, and pushed via permanent SSH config
 - Credit status: Numerical credit balance not exposed by environment
 - Branch: `main`
 - Working tree: Clean and synchronized with `origin/main`
