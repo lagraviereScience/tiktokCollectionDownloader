@@ -3,6 +3,13 @@
 
   const THEME_KEY = "exit-tiktok-offline-theme";
 
+  const COMMENTS_PAGE_SIZE = 50;
+  const MAX_COMMENT_CACHE = 25;
+  const AVATAR_PALETTE = [
+    "#c94e35", "#2b6cb0", "#2f855a", "#975a16",
+    "#6b46c1", "#b83280", "#0987a0", "#4a5568",
+  ];
+
   const state = {
     manifest: null,
     fileMap: new Map(), // normalized relative path -> File | FileSystemFileHandle
@@ -12,6 +19,13 @@
     activeObjectUrl: null,
     wheelLock: false,
     touchStartY: null,
+    commentsOpen: window.innerWidth > 960,
+    commentsCache: new Map(), // video_id -> parsed VideoCommentsArchive
+    currentCommentArchive: null,
+    currentCommentMeta: null,
+    renderedRootCount: COMMENTS_PAGE_SIZE,
+    commentQuery: "",
+    loadSeq: 0,
   };
 
   // Elements
@@ -64,6 +78,18 @@
   const timeCurrent = $("timeCurrent");
   const timeDuration = $("timeDuration");
   const volumeBar = $("volumeBar");
+
+  const toggleCommentsBtn = $("toggleCommentsBtn");
+  const toggleCommentsCount = $("toggleCommentsCount");
+  const closeCommentsBtn = $("closeCommentsBtn");
+  const commentsPanel = $("commentsPanel");
+  const commentsCountLabel = $("commentsCountLabel");
+  const commentsStatusBadge = $("commentsStatusBadge");
+  const commentSearchInput = $("commentSearchInput");
+  const commentsBanner = $("commentsBanner");
+  const commentsList = $("commentsList");
+  const commentsFooter = $("commentsFooter");
+  const loadMoreCommentsBtn = $("loadMoreCommentsBtn");
 
   // Theme initialization
   function applyTheme(theme) {
@@ -260,7 +286,11 @@
   function renderCollections() {
     const m = state.manifest;
     archiveTitle.textContent = m.profile_username ? `@${m.profile_username}` : "Collections";
-    archiveSubtitle.textContent = `${m.total_collections} collection${m.total_collections === 1 ? "" : "s"} · ${m.total_videos} video${m.total_videos === 1 ? "" : "s"} archived offline`;
+    const cmtTotal = Number(m.total_text_comments || 0);
+    const cmtBit = m.comments_included
+      ? ` · ${cmtTotal.toLocaleString()} comment${cmtTotal === 1 ? "" : "s"}`
+      : "";
+    archiveSubtitle.textContent = `${m.total_collections} collection${m.total_collections === 1 ? "" : "s"} · ${m.total_videos} video${m.total_videos === 1 ? "" : "s"}${cmtBit} archived offline`;
     archiveMeta.textContent = `Mode: ${String(m.encoding_mode || "as_is").replace("_", " ")}`;
 
     collectionsGrid.innerHTML = "";
@@ -354,6 +384,20 @@
       subDiv.textContent = v.uploader ? `@${v.uploader}` : v.filename;
       tdTitle.append(titleDiv, subDiv);
 
+      const tdCmt = document.createElement("td");
+      tdCmt.className = "col-num cmt-count-chip";
+      if (v.comments && typeof v.comments.total_text_comments === "number" && v.comments.path) {
+        tdCmt.textContent = v.comments.total_text_comments.toLocaleString();
+        if (v.comments.status === "partial") {
+          tdCmt.title = "Partial comment archive";
+        }
+      } else if (v.comments && (v.comments.status === "disabled" || v.comments.status === "unavailable")) {
+        tdCmt.textContent = "—";
+        tdCmt.title = `Comments ${v.comments.status}`;
+      } else {
+        tdCmt.textContent = "—";
+      }
+
       const tdDur = document.createElement("td");
       tdDur.className = "col-num";
       tdDur.textContent = formatDuration(v.duration_secs);
@@ -373,7 +417,7 @@
       pill.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
       tdAct.appendChild(pill);
 
-      tr.append(tdPos, tdTitle, tdDur, tdRes, tdSize, tdAct);
+      tr.append(tdPos, tdTitle, tdCmt, tdDur, tdRes, tdSize, tdAct);
       tr.addEventListener("click", () => openPlayer(idx));
       tr.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
@@ -397,11 +441,18 @@
     }
   }
 
+  function setCommentsPanelOpen(open) {
+    state.commentsOpen = open;
+    commentsPanel.classList.toggle("is-closed", !open);
+    toggleCommentsBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
   async function openPlayer(index) {
     if (index < 0 || index >= state.filteredVideos.length) return;
     state.currentIndex = index;
     playerOverlay.classList.remove("hidden");
     document.body.style.overflow = "hidden";
+    setCommentsPanelOpen(window.innerWidth > 960);
     await loadCurrentVideo();
   }
 
@@ -419,6 +470,7 @@
   async function loadCurrentVideo() {
     const v = state.filteredVideos[state.currentIndex];
     if (!v) return;
+    const mySeq = ++state.loadSeq;
     revokeCurrentUrl();
     autoplayHint.classList.add("hidden");
 
@@ -435,6 +487,12 @@
     prevVideoBtn.disabled = state.currentIndex <= 0;
     nextVideoBtn.disabled = state.currentIndex >= state.filteredVideos.length - 1;
 
+    // Reset comment UI immediately and load comments lazily from local archive
+    state.commentQuery = "";
+    commentSearchInput.value = "";
+    state.renderedRootCount = COMMENTS_PAGE_SIZE;
+    loadCommentsForVideo(v, mySeq);
+
     const rel = normalizePath(v.relative_path || "");
     const entry = state.fileMap.get(rel);
     if (!entry) {
@@ -444,7 +502,7 @@
     }
 
     const file = await getFileFromEntry(entry);
-    if (!file) return;
+    if (!file || mySeq !== state.loadSeq) return;
     const url = URL.createObjectURL(file);
     state.activeObjectUrl = url;
     videoEl.src = url;
@@ -457,6 +515,345 @@
       autoplayHint.classList.remove("hidden");
       updatePlayPauseIcons();
     }
+  }
+
+  function avatarColor(seed) {
+    let hash = 0;
+    const str = seed || "user";
+    for (let i = 0; i < str.length; i += 1) {
+      hash = (hash * 31 + str.charCodeAt(i)) | 0;
+    }
+    return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length];
+  }
+
+  function avatarInitials(displayName, username) {
+    const src = (displayName || username || "?").trim();
+    const parts = src.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return (parts[0][0] + parts[1][0]).toUpperCase();
+    }
+    return Array.from(src).slice(0, 2).join("").toUpperCase() || "?";
+  }
+
+  function formatCommentDate(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    try {
+      return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+    } catch (_) {
+      return iso.slice(0, 10);
+    }
+  }
+
+  function cacheSet(key, val) {
+    if (state.commentsCache.has(key)) {
+      state.commentsCache.delete(key);
+    } else if (state.commentsCache.size >= MAX_COMMENT_CACHE) {
+      const oldest = state.commentsCache.keys().next().value;
+      if (oldest !== undefined) state.commentsCache.delete(oldest);
+    }
+    state.commentsCache.set(key, val);
+  }
+
+  async function loadCommentsForVideo(video, seq) {
+    const meta = video.comments || null;
+    state.currentCommentMeta = meta;
+    state.currentCommentArchive = null;
+    commentsList.innerHTML = "";
+    commentsFooter.classList.add("hidden");
+    commentsBanner.classList.add("hidden");
+    commentsBanner.classList.remove("is-warn");
+
+    if (!meta) {
+      const legacyCount = 0;
+      toggleCommentsCount.textContent = String(legacyCount);
+      commentsCountLabel.textContent = String(legacyCount);
+      setStatusBadge("Not archived", "cmt-status-muted");
+      renderEmptyCommentMessage("Comments were not archived for this video.");
+      return;
+    }
+
+    const total = Number(meta.total_text_comments || 0);
+    toggleCommentsCount.textContent = total.toLocaleString();
+    commentsCountLabel.textContent = total.toLocaleString();
+
+    if (!meta.path) {
+      if (meta.status === "disabled") {
+        setStatusBadge("Disabled", "cmt-status-muted");
+        renderEmptyCommentMessage("Comments are disabled on this TikTok video.");
+      } else if (meta.status === "unavailable") {
+        setStatusBadge("Unavailable", "cmt-status-muted");
+        renderEmptyCommentMessage(meta.error || "TikTok did not make comments publicly accessible for this video.");
+      } else if (meta.status === "failed") {
+        setStatusBadge("Failed", "cmt-status-failed");
+        renderEmptyCommentMessage(meta.error || "Comment extraction failed for this video.");
+      } else {
+        setStatusBadge("Not archived", "cmt-status-muted");
+        renderEmptyCommentMessage("No comments file was included for this video.");
+      }
+      return;
+    }
+
+    const cached = state.commentsCache.get(video.id);
+    if (cached) {
+      state.currentCommentArchive = cached;
+      renderCommentsView();
+      return;
+    }
+
+    renderEmptyCommentMessage("Loading archived comments...");
+    const rel = normalizePath(meta.path);
+    const entry = state.fileMap.get(rel);
+    if (!entry) {
+      setStatusBadge("Missing file", "cmt-status-failed");
+      renderEmptyCommentMessage("The comments file referenced by manifest.json was not found in the extracted folder.");
+      return;
+    }
+
+    try {
+      const file = await getFileFromEntry(entry);
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (seq !== state.loadSeq) return;
+      cacheSet(video.id, parsed);
+      state.currentCommentArchive = parsed;
+      renderCommentsView();
+    } catch (_) {
+      if (seq !== state.loadSeq) return;
+      setStatusBadge("Error", "cmt-status-failed");
+      renderEmptyCommentMessage("Could not read the archived comments JSON file.");
+    }
+  }
+
+  function setStatusBadge(label, cls) {
+    commentsStatusBadge.textContent = label;
+    commentsStatusBadge.className = `cmt-status-badge ${cls}`;
+    commentsStatusBadge.classList.remove("hidden");
+  }
+
+  function renderEmptyCommentMessage(msg) {
+    commentsList.innerHTML = "";
+    const p = document.createElement("div");
+    p.className = "comments-empty";
+    p.textContent = msg;
+    commentsList.appendChild(p);
+  }
+
+  function commentMatches(c, q) {
+    if (!q) return true;
+    const text = (c.text || "").toLowerCase();
+    const author = ((c.author && c.author.display_name) || "").toLowerCase();
+    const uname = ((c.author && c.author.username) || "").toLowerCase();
+    return text.includes(q) || author.includes(q) || uname.includes(q);
+  }
+
+  function renderCommentsView() {
+    const archive = state.currentCommentArchive;
+    const meta = state.currentCommentMeta;
+    if (!archive) return;
+
+    const comp = archive.completeness || {};
+    const status = archive.status || (meta && meta.status) || "complete";
+    const total = Number(comp.text_comments_retained || 0);
+    toggleCommentsCount.textContent = total.toLocaleString();
+    commentsCountLabel.textContent = total.toLocaleString();
+
+    if (status === "complete") {
+      setStatusBadge("Complete", "cmt-status-complete");
+    } else if (status === "partial") {
+      setStatusBadge("Partial", "cmt-status-partial");
+    } else if (status === "disabled") {
+      setStatusBadge("Disabled", "cmt-status-muted");
+    } else if (status === "unavailable") {
+      setStatusBadge("Unavailable", "cmt-status-muted");
+    } else {
+      setStatusBadge("Failed", "cmt-status-failed");
+    }
+
+    const bannerNotes = [];
+    let isWarn = false;
+    if (status === "partial") {
+      isWarn = true;
+      bannerNotes.push(comp.note || "Partial archive: some comments or replies could not be retrieved from TikTok.");
+    }
+    const skipped = Number(comp.media_only_comments_skipped || 0);
+    if (skipped > 0) {
+      bannerNotes.push(`${skipped} image/GIF/sticker-only comment${skipped === 1 ? "" : "s"} omitted (text-only archive).`);
+    }
+    if (bannerNotes.length) {
+      commentsBanner.textContent = bannerNotes.join(" ");
+      commentsBanner.classList.toggle("is-warn", isWarn);
+      commentsBanner.classList.remove("hidden");
+    } else {
+      commentsBanner.classList.add("hidden");
+    }
+
+    const roots = Array.isArray(archive.comments) ? archive.comments : [];
+    const q = state.commentQuery.trim().toLowerCase();
+    const matched = [];
+
+    for (const root of roots) {
+      const children = Array.isArray(root.children) ? root.children : [];
+      if (!q) {
+        matched.push({ root, children, autoExpand: false });
+      } else {
+        const rootHit = commentMatches(root, q);
+        const childHits = children.filter((ch) => commentMatches(ch, q));
+        if (rootHit || childHits.length > 0) {
+          matched.push({
+            root,
+            children: rootHit ? children : childHits,
+            autoExpand: childHits.length > 0,
+          });
+        }
+      }
+    }
+
+    commentsList.innerHTML = "";
+    if (!matched.length) {
+      renderEmptyCommentMessage(
+        q
+          ? "No comments match your search."
+          : "No publicly accessible text comments were found on this video."
+      );
+      commentsFooter.classList.add("hidden");
+      return;
+    }
+
+    const slice = matched.slice(0, state.renderedRootCount);
+    const frag = document.createDocumentFragment();
+    for (const entry of slice) {
+      frag.appendChild(buildCommentNode(entry.root, entry.children, entry.autoExpand));
+    }
+    commentsList.appendChild(frag);
+
+    const remaining = matched.length - slice.length;
+    if (remaining > 0) {
+      const batch = Math.min(COMMENTS_PAGE_SIZE, remaining);
+      loadMoreCommentsBtn.textContent = `Load ${batch} more comment${batch === 1 ? "" : "s"} (${remaining} remaining)`;
+      commentsFooter.classList.remove("hidden");
+    } else {
+      commentsFooter.classList.add("hidden");
+    }
+  }
+
+  function buildCommentElement(comment, isReply) {
+    const item = document.createElement("div");
+    item.className = "cmt-item";
+
+    const author = comment.author || {};
+    const displayName = author.display_name || author.username || "TikTok user";
+    const username = author.username || "";
+
+    const avatar = document.createElement("div");
+    avatar.className = isReply ? "cmt-avatar cmt-avatar-sm" : "cmt-avatar";
+    avatar.style.background = avatarColor(username || displayName);
+    avatar.textContent = avatarInitials(author.display_name, author.username);
+    avatar.setAttribute("aria-hidden", "true");
+
+    const body = document.createElement("div");
+    body.className = "cmt-body";
+
+    const authorRow = document.createElement("div");
+    authorRow.className = "cmt-author-row";
+    const nameEl = document.createElement("span");
+    nameEl.className = "cmt-author";
+    nameEl.textContent = displayName;
+    authorRow.appendChild(nameEl);
+
+    if (username && username !== displayName) {
+      const handleEl = document.createElement("span");
+      handleEl.className = "cmt-handle";
+      handleEl.textContent = `@${username}`;
+      authorRow.appendChild(handleEl);
+    }
+
+    if (comment.pinned) {
+      const pinEl = document.createElement("span");
+      pinEl.className = "cmt-pinned";
+      pinEl.textContent = "Pinned";
+      authorRow.appendChild(pinEl);
+    }
+
+    body.appendChild(authorRow);
+
+    if (isReply && comment.reply_to_username) {
+      const rt = document.createElement("div");
+      rt.className = "cmt-reply-to";
+      rt.textContent = `↳ replying to @${comment.reply_to_username}`;
+      body.appendChild(rt);
+    }
+
+    // Strict textContent rendering — untrusted comment text can never execute HTML or JS
+    const textEl = document.createElement("p");
+    textEl.className = "cmt-text";
+    textEl.textContent = comment.text || "";
+    body.appendChild(textEl);
+
+    const metaRow = document.createElement("div");
+    metaRow.className = "cmt-meta";
+    const dateStr = formatCommentDate(comment.created_at);
+    if (dateStr) {
+      const dateEl = document.createElement("span");
+      dateEl.textContent = dateStr;
+      metaRow.appendChild(dateEl);
+    }
+    if (typeof comment.like_count === "number") {
+      const likesEl = document.createElement("span");
+      likesEl.textContent = `♥ ${comment.like_count.toLocaleString()}`;
+      metaRow.appendChild(likesEl);
+    }
+    if (metaRow.childNodes.length) {
+      body.appendChild(metaRow);
+    }
+
+    item.append(avatar, body);
+    return { item, body };
+  }
+
+  function buildCommentNode(root, children, autoExpand) {
+    const { item, body } = buildCommentElement(root, false);
+
+    if (children.length > 0) {
+      const wrap = document.createElement("div");
+      wrap.className = "cmt-replies-wrap";
+
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "cmt-replies-toggle";
+
+      const repliesList = document.createElement("div");
+      repliesList.className = "cmt-replies-list";
+      let expanded = autoExpand;
+      let populated = false;
+
+      function syncReplies() {
+        toggleBtn.textContent = expanded
+          ? `Hide ${children.length} repl${children.length === 1 ? "y" : "ies"}`
+          : `View ${children.length} repl${children.length === 1 ? "y" : "ies"}`;
+        repliesList.classList.toggle("hidden", !expanded);
+        if (expanded && !populated) {
+          populated = true;
+          const rFrag = document.createDocumentFragment();
+          for (const ch of children) {
+            rFrag.appendChild(buildCommentElement(ch, true).item);
+          }
+          repliesList.appendChild(rFrag);
+        }
+      }
+
+      toggleBtn.addEventListener("click", () => {
+        expanded = !expanded;
+        syncReplies();
+      });
+
+      syncReplies();
+      wrap.append(toggleBtn, repliesList);
+      body.appendChild(wrap);
+    }
+
+    return item;
   }
 
   function stepVideo(delta) {
@@ -491,6 +888,17 @@
   }
 
   closePlayerBtn.addEventListener("click", closePlayer);
+  toggleCommentsBtn.addEventListener("click", () => setCommentsPanelOpen(!state.commentsOpen));
+  closeCommentsBtn.addEventListener("click", () => setCommentsPanelOpen(false));
+  commentSearchInput.addEventListener("input", () => {
+    state.commentQuery = commentSearchInput.value;
+    state.renderedRootCount = COMMENTS_PAGE_SIZE;
+    renderCommentsView();
+  });
+  loadMoreCommentsBtn.addEventListener("click", () => {
+    state.renderedRootCount += COMMENTS_PAGE_SIZE;
+    renderCommentsView();
+  });
   prevVideoBtn.addEventListener("click", () => stepVideo(-1));
   nextVideoBtn.addEventListener("click", () => stepVideo(1));
   playPauseBtn.addEventListener("click", togglePlay);
@@ -552,6 +960,13 @@
   // Keyboard navigation
   window.addEventListener("keydown", (e) => {
     if (playerOverlay.classList.contains("hidden")) return;
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
+    if (tag === "input" || tag === "textarea") {
+      if (e.key === "Escape") {
+        e.target.blur();
+      }
+      return;
+    }
     if (e.key === "Escape") {
       e.preventDefault();
       closePlayer();
@@ -568,6 +983,9 @@
       e.preventDefault();
       videoEl.muted = !videoEl.muted;
       updateMuteIcons();
+    } else if (e.key === "c" || e.key === "C") {
+      e.preventDefault();
+      setCommentsPanelOpen(!state.commentsOpen);
     }
   });
 })();

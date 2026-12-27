@@ -10,14 +10,21 @@ How to open:
 3. Click "Select archive folder" (or "Choose folder (compatibility mode)") and
    choose the extracted `Exit-TikTok-Archive` folder containing `manifest.json`.
 4. Browse any Collection, filter or sort the video table, and click a video to
-   open the vertical player.
+   open the vertical player alongside its archived text comments and replies.
 
 Controls in the video player:
 - Scroll wheel or swipe up/down: Next / Previous video inside the Collection
 - ArrowDown / ArrowUp (or J / K): Next / Previous video
 - Space: Play / Pause
+- C: Show / hide the Comments panel (expandable bottom sheet on mobile)
 - M: Mute / Unmute
 - Escape: Return to Collection table
+
+Comments:
+When comment archiving was enabled, publicly accessible text comments and
+replies are stored under `comments/<video_id>.json` and linked from
+`manifest.json`. Image/GIF/sticker attachments and avatars are omitted.
+Archives created without comments remain fully playable.
 
 Privacy:
 All files remain strictly local on your machine. This viewer performs zero

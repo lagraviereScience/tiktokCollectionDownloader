@@ -50,6 +50,30 @@ On container startup, `recover_interrupted_jobs()` resets any job in `discoverin
 - Videos interrupted mid-`downloading` revert to `pending`.
 - Completed videos remain `completed` so work is never duplicated.
 
+## Comment Archiving Architecture (v0.6.0)
+- **Research & provider selection**:
+  - Official **TikTok Research API** (`/v2/research/video/comment/list/`) requires academic/non-profit research approval (`research.data.basic`) and caps queries at the top 1,000 comments per video (`cursor + max_count <= 1000`); ineligible for a general self-hosted personal archiver.
+  - Official **TikTok Business API v1.3** only accesses comments on videos owned by an authorized creator account, not arbitrary public videos.
+  - **`yt-dlp`** does not natively support TikTok comment extraction (tracked in issues #4012 / #5037).
+  - Unofficial wrappers like `davidteather/TikTok-Api` rely on Playwright + personal/generated `msToken` management, adding heavy runtime complexity.
+  - Live probing against TikTok's ordinary public web endpoints (`/api/comment/list/` and `/api/comment/list/reply/`) succeeded with plain unauthenticated HTTP (`200 OK`, `status_code: 0`) returning root comments, nested `reply_id`/`reply_to_reply_id` replies, cursor pagination, likes, timestamps, and pin flags with zero login, zero personal cookies, and zero Chromium.
+- **Modular Rust package (`src/comments/`)**:
+  - `mod.rs`: `CommentProvider` trait decoupled from `yt-dlp`.
+  - `public_web.rs`: `PublicWebCommentProvider` using existing `reqwest` crate (`rustls-tls`, ephemeral cookie jar for public session cookies only), strict URL/numeric ID validation, zero auth/CAPTCHA bypass, `429`/`403`/`5xx`/`status_code` error classification.
+  - `scheduler.rs`: bounded fair global `CommentScheduler` (`MAX_CONCURRENT_COMMENTS`, default `4`, clamped `1..=8`, `COMMENT_START_INTERVAL_MS=250`), exponential backoff + jitter, HTTP 429 cooldown + concurrency halving. Independent of compression slots (`active_compression_operations <= 8`) and download slots (`active_video_downloads <= 20`).
+  - `pagination.rs`: handles int/bool `has_more`, repeated-cursor loop guards, and configurable safety limits (`COMMENT_MAX_ROOT_PAGES=500`, `COMMENT_MAX_REPLY_PAGES=100`).
+  - `filtering.rs`: strict text-only retention — preserves Unicode, emojis, line breaks, hashtags, mentions, and URLs verbatim; keeps text accompanying images/GIFs/stickers while dropping all media URLs/flags; omits blank/media-only comments and counts `media_only_comments_skipped`.
+  - `normalization.rs`: deduplicates by comment ID, converts timestamps to UTC RFC3339, attaches replies to root comments (preserving `reply_to_comment_id` and `reply_to_username`), and promotes orphaned replies whose media-only root was omitted.
+  - `storage.rs`: atomic `.part` → rename writer into `<DATA_DIR>/users/<user_id>/jobs/<job_id>/comments/<video_id>.json` (covered automatically by the 24-hour retention cleanup!).
+  - `service.rs`: orchestrates extraction and returns `CommentSummary` so comment errors never fail video downloads.
+- **Archive & Manifest (`schema_version: 2`)**:
+  - Adds `comments_included`, `total_text_comments`, and `total_replies` on `ArchiveManifest`, plus optional `comments` metadata on each `ManifestVideo`.
+  - Packs `Exit-TikTok-Archive/comments/<video_id>.json` with `CompressionMethod::Deflated`.
+  - Comment JSON uses `schema_version: 1` (`video_id`, `archived_at`, `source`, `status`, `completeness`, `comments`).
+- **Offline Viewer (`offline-viewer/`)**:
+  - Backward compatible with `schema_version: 1` archives.
+  - Desktop right-hand Comments panel + mobile bottom-sheet drawer (`C` shortcut), CSS initials avatars (zero remote images), XSS-safe `textContent` rendering, collapsible replies, local comment search, incremental 50-comment pagination, and bounded 25-video LRU cache.
+
 ## Frontend & UX Notes (v0.5.0)
 - `ArchiveWizard.svelte`: explicit URL helper above the input, `type="url"`, `autocomplete="off"`, `novalidate`, non-login field ID/name, and password-manager ignore attributes (`data-lpignore`, `data-1p-ignore`, `data-form-type="other"`). Favorites warning renders only after successful discovery when `open_favorite === false && collections.length <= 1`. Top-of-list and bottom **Download** buttons share the exact same `launchDownload()` handler and `submitting` guard.
 - `MinerProgress.svelte`: inline SVG + CSS articulated girl miner swinging her pickaxe with upper arm, forearm, hand, torso lean, wall sparks/rocks/dust puffs, and trailing mining cart. Gold nuggets are deduplicated by stable video ID per job (`seenKey`/`seenCompleted`) so SSE replays, reconnects, and refreshes never double-count; large Collections cap rendered SVG nuggets at 14 with an exact numeric badge. Respects `prefers-reduced-motion` and supports dark/light themes.

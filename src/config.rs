@@ -29,6 +29,14 @@ pub struct AppConfig {
     pub download_retry_backoff_max_secs: u64,
     pub download_max_retries: u32,
     pub ytdlp_concurrent_fragments: u32,
+    pub max_concurrent_comments: usize,
+    pub comment_start_interval_ms: u64,
+    pub comment_page_size: u32,
+    pub comment_max_root_pages: u32,
+    pub comment_max_reply_pages: u32,
+    pub comment_retry_backoff_base_secs: u64,
+    pub comment_retry_backoff_max_secs: u64,
+    pub comment_max_retries: u32,
     pub enable_gpu_encoding: bool,
     pub session_ttl_days: i64,
     pub retention_cleanup_interval_secs: u64,
@@ -104,6 +112,26 @@ impl AppConfig {
         let download_max_retries = parse_clamped_u64("DOWNLOAD_MAX_RETRIES", 3, 0, 6) as u32;
         let ytdlp_concurrent_fragments =
             parse_clamped_u64("YTDLP_CONCURRENT_FRAGMENTS", 1, 1, 4) as u32;
+        let max_concurrent_comments =
+            parse_clamped_usize("MAX_CONCURRENT_COMMENTS", 4, 1, 8);
+        let comment_start_interval_ms =
+            parse_clamped_u64("COMMENT_START_INTERVAL_MS", 250, 0, 10_000);
+        let comment_page_size =
+            parse_clamped_u64("COMMENT_PAGE_SIZE", 50, 10, 50) as u32;
+        let comment_max_root_pages =
+            parse_clamped_u64("COMMENT_MAX_ROOT_PAGES", 500, 1, 5_000) as u32;
+        let comment_max_reply_pages =
+            parse_clamped_u64("COMMENT_MAX_REPLY_PAGES", 100, 1, 1_000) as u32;
+        let comment_retry_backoff_base_secs =
+            parse_clamped_u64("COMMENT_RETRY_BACKOFF_BASE_SECONDS", 2, 1, 60);
+        let comment_retry_backoff_max_secs = parse_clamped_u64(
+            "COMMENT_RETRY_BACKOFF_MAX_SECONDS",
+            60,
+            comment_retry_backoff_base_secs,
+            600,
+        );
+        let comment_max_retries =
+            parse_clamped_u64("COMMENT_MAX_RETRIES", 3, 0, 6) as u32;
         let enable_gpu_encoding = std::env::var("ENABLE_GPU_ENCODING")
             .map(|v| !matches!(v.to_lowercase().as_str(), "false" | "0" | "no"))
             .unwrap_or(true);
@@ -146,6 +174,14 @@ impl AppConfig {
             download_retry_backoff_max_secs,
             download_max_retries,
             ytdlp_concurrent_fragments,
+            max_concurrent_comments,
+            comment_start_interval_ms,
+            comment_page_size,
+            comment_max_root_pages,
+            comment_max_reply_pages,
+            comment_retry_backoff_base_secs,
+            comment_retry_backoff_max_secs,
+            comment_max_retries,
             enable_gpu_encoding,
             session_ttl_days,
             retention_cleanup_interval_secs,

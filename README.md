@@ -10,7 +10,8 @@ Self-hosted web application that lets users archive selected public TikTok Colle
 - **Persistent asynchronous jobs & live miner progress** — SQLite-backed worker queue that continues after closing the browser (with a reassuring background-job banner) and recovers automatically after container restarts. Live progress via Server-Sent Events (SSE) pairs with an animated girl miner mascot and mining cart that gains one gold nugget per completed video.
 - **Built-in Help & Free Software credits** — top-right **Help** guide and footer **This Was Made Possible With Free Software** page with verified official project links and licenses.
 - **Streaming ZIP archives** — per-Collection folders, sanitized unique filenames, `manifest.json`, and HTTP Range-capable downloads (`206 Partial Content`).
-- **Fully offline viewer inside every ZIP** — zero external requests, zero CDN assets, dark & light themes, File System Access API + `webkitdirectory` fallback, searchable/sortable Collection table, and TikTok-style vertical swipe/scroll/keyboard video player.
+- **Text comments & replies archiving (enabled by default)** — preserves publicly accessible text comments and nested replies from arbitrary public TikTok videos alongside the videos using a modular pure-Rust `CommentProvider` (`src/comments/`), bounded global `CommentScheduler`, cursor pagination, text-only filtering (omitting image/GIF/sticker attachments and profile pictures), atomic `comments/<video_id>.json` storage, and strict failure isolation so comment errors never fail video downloads.
+- **Fully offline viewer inside every ZIP** — zero external requests, zero CDN assets, dark & light themes, File System Access API + `webkitdirectory` fallback, searchable/sortable Collection table, TikTok-style vertical swipe/scroll/keyboard video player, and an integrated **Comments** panel (right side panel on desktop, expandable bottom sheet on mobile) with collapsible replies, local comment search, XSS-safe plain-text rendering, incremental loading for large discussions, and compatibility with older comment-free archives.
 
 ## Stack
 
@@ -27,7 +28,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` mounted at
 ```text
 /data/
 ├── database/exit-tiktok.db
-├── users/<user-id>/jobs/<job-id>/{downloads,processed,manifest}/archive.zip
+├── users/<user-id>/jobs/<job-id>/{downloads,processed,comments,manifest}/archive.zip
 ├── temporary/
 └── configuration/
 ```
@@ -36,7 +37,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` mounted at
 
 ```bash
 # Build local production image (runs Rust unit tests in builder stage)
-docker build -t exit-tiktok:0.5.0 .
+docker build -t exit-tiktok:0.6.0 .
 
 # Deploy via Portainer using docker-compose.yml (pull_policy: never, no build directive)
 ```

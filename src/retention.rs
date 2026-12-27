@@ -339,6 +339,11 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
+            storage.job_comments_dir(user_id, job_id).unwrap().join("7681775125745700118.json"),
+            b"{\"comments\":[]}",
+        )
+        .unwrap();
+        std::fs::write(
             storage.job_archive_path(user_id, job_id).unwrap(),
             vec![3u8; 1024],
         )
@@ -368,8 +373,8 @@ mod tests {
         // Exactly at expiration: MUST be deleted
         let r2 = run_cleanup_once(&env.pool, &env.storage, &metrics, expire).await;
         assert_eq!(r2.jobs_cleaned, 1);
-        assert_eq!(r2.files_removed, 4);
-        assert_eq!(r2.bytes_reclaimed, 500 + 300 + 2 + 1024);
+        assert_eq!(r2.files_removed, 5);
+        assert_eq!(r2.bytes_reclaimed, 500 + 300 + 2 + 15 + 1024);
         assert!(!env.storage.job_dir(u, j).unwrap().exists());
 
         // Job history record MUST remain intact with deleted metadata

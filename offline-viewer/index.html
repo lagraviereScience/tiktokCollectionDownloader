@@ -119,6 +119,7 @@
               <tr>
                 <th class="col-pos">#</th>
                 <th>Video</th>
+                <th class="col-num">Comments</th>
                 <th class="col-num">Duration</th>
                 <th class="col-res">Resolution</th>
                 <th class="col-num">Size</th>
@@ -142,49 +143,87 @@
           Back
         </button>
         <div class="player-counter" id="playerCounter">1 / 1</div>
-        <button id="playerMuteBtn" class="icon-btn icon-btn-player" type="button" aria-label="Mute or unmute">
-          <svg id="volOnIcon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-            <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-            <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
-          </svg>
-          <svg id="volOffIcon" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-            <line x1="23" y1="9" x2="17" y2="15" />
-            <line x1="17" y1="9" x2="23" y2="15" />
-          </svg>
-        </button>
+        <div class="player-top-right">
+          <button id="toggleCommentsBtn" class="btn btn-player-ghost comments-toggle-btn" type="button" aria-expanded="true" aria-controls="commentsPanel">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            </svg>
+            <span id="toggleCommentsCount">0</span>
+          </button>
+          <button id="playerMuteBtn" class="icon-btn icon-btn-player" type="button" aria-label="Mute or unmute">
+            <svg id="volOnIcon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+            </svg>
+            <svg id="volOffIcon" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+              <line x1="23" y1="9" x2="17" y2="15" />
+              <line x1="17" y1="9" x2="23" y2="15" />
+            </svg>
+          </button>
+        </div>
       </div>
 
-      <div id="playerStage" class="player-stage">
-        <video id="videoEl" class="video-el" playsinline loop preload="metadata"></video>
-        <div id="autoplayHint" class="autoplay-hint hidden">Tap video to play</div>
-        <div class="player-meta">
-          <div id="playerCollection" class="player-collection"></div>
-          <h2 id="playerTitle" class="player-title"></h2>
-          <div id="playerSub" class="player-sub"></div>
+      <div id="playerBody" class="player-body">
+        <div id="playerStage" class="player-stage">
+          <video id="videoEl" class="video-el" playsinline loop preload="metadata"></video>
+          <div id="autoplayHint" class="autoplay-hint hidden">Tap video to play</div>
+          <div class="player-meta">
+            <div id="playerCollection" class="player-collection"></div>
+            <h2 id="playerTitle" class="player-title"></h2>
+            <div id="playerSub" class="player-sub"></div>
+          </div>
+          <div class="player-side-nav">
+            <button id="prevVideoBtn" class="icon-btn icon-btn-player" type="button" aria-label="Previous video">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m18 15-6-6-6 6" />
+              </svg>
+            </button>
+            <button id="playPauseBtn" class="icon-btn icon-btn-player" type="button" aria-label="Play or pause">
+              <svg id="pauseIcon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="6" y="4" width="4" height="16" />
+                <rect x="14" y="4" width="4" height="16" />
+              </svg>
+              <svg id="playIcon" class="hidden" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="5 3 19 12 5 21 5 3" />
+              </svg>
+            </button>
+            <button id="nextVideoBtn" class="icon-btn icon-btn-player" type="button" aria-label="Next video">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+          </div>
         </div>
-        <div class="player-side-nav">
-          <button id="prevVideoBtn" class="icon-btn icon-btn-player" type="button" aria-label="Previous video">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="m18 15-6-6-6 6" />
-            </svg>
-          </button>
-          <button id="playPauseBtn" class="icon-btn icon-btn-player" type="button" aria-label="Play or pause">
-            <svg id="pauseIcon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="6" y="4" width="4" height="16" />
-              <rect x="14" y="4" width="4" height="16" />
-            </svg>
-            <svg id="playIcon" class="hidden" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polygon points="5 3 19 12 5 21 5 3" />
-            </svg>
-          </button>
-          <button id="nextVideoBtn" class="icon-btn icon-btn-player" type="button" aria-label="Next video">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </button>
-        </div>
+
+        <aside id="commentsPanel" class="comments-panel" aria-label="Video comments">
+          <div class="comments-header">
+            <div class="comments-title-wrap">
+              <h3 class="comments-title">Comments</h3>
+              <span id="commentsCountLabel" class="comments-count-pill tabular">0</span>
+              <span id="commentsStatusBadge" class="cmt-status-badge hidden"></span>
+            </div>
+            <button id="closeCommentsBtn" class="icon-btn comments-close-btn" type="button" aria-label="Close comments panel">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          </div>
+
+          <div class="comments-search-wrap">
+            <input id="commentSearchInput" class="comments-search" type="search" placeholder="Search comments & replies..." aria-label="Search comments locally" />
+          </div>
+
+          <div id="commentsBanner" class="comments-banner hidden"></div>
+          <div id="commentsList" class="comments-list"></div>
+          <div id="commentsFooter" class="comments-footer hidden">
+            <button id="loadMoreCommentsBtn" class="btn btn-secondary load-more-btn" type="button">
+              Load more comments
+            </button>
+          </div>
+        </aside>
       </div>
 
       <div class="player-bottom">
@@ -194,7 +233,7 @@
         <input id="volumeBar" class="volume-bar" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume" />
       </div>
       <div class="player-hints">
-        Scroll / swipe up for next · down for previous · Space play/pause · M mute · Esc close
+        Scroll / swipe up for next · down for previous · Space play/pause · C comments · M mute · Esc close
       </div>
     </section>
 

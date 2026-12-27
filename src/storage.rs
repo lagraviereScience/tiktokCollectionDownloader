@@ -47,6 +47,10 @@ impl Storage {
         Ok(self.job_dir(user_id, job_id)?.join("manifest"))
     }
 
+    pub fn job_comments_dir(&self, user_id: &str, job_id: &str) -> Result<PathBuf, AppError> {
+        Ok(self.job_dir(user_id, job_id)?.join("comments"))
+    }
+
     pub fn job_archive_path(&self, user_id: &str, job_id: &str) -> Result<PathBuf, AppError> {
         Ok(self.job_dir(user_id, job_id)?.join("archive.zip"))
     }
@@ -59,6 +63,7 @@ impl Storage {
         fs::create_dir_all(self.job_downloads_dir(user_id, job_id)?).await?;
         fs::create_dir_all(self.job_processed_dir(user_id, job_id)?).await?;
         fs::create_dir_all(self.job_manifest_dir(user_id, job_id)?).await?;
+        fs::create_dir_all(self.job_comments_dir(user_id, job_id)?).await?;
         Ok(())
     }
 

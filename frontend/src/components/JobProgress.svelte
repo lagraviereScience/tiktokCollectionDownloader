@@ -202,6 +202,34 @@
           <span class="pipe-pill pipe-active">Downloading: <strong>{detail.pipeline.downloading}</strong></span>
           <span class="pipe-pill">Queued compression: <strong>{detail.pipeline.queued_compression}</strong></span>
           <span class="pipe-pill pipe-active">Compressing: <strong>{detail.pipeline.encoding}</strong></span>
+          {#if detail.include_comments}
+            <span class="pipe-pill">Comments queued: <strong>{detail.pipeline.comments_pending}</strong></span>
+            <span class="pipe-pill pipe-active">Fetching comments: <strong>{detail.pipeline.comments_fetching}</strong></span>
+          {/if}
+        </div>
+      {/if}
+
+      {#if detail.include_comments}
+        <div class="comments-summary-box tabular">
+          <div class="comments-summary-title">Text comments &amp; replies</div>
+          <div class="comments-summary-grid">
+            <span><strong>{detail.total_text_comments.toLocaleString()}</strong> text comments kept</span>
+            <span><strong>{detail.total_replies_retrieved.toLocaleString()}</strong> replies</span>
+            <span><strong>{detail.comments_complete_videos}</strong> complete</span>
+            {#if detail.comments_partial_videos > 0}
+              <span class="warn-txt"><strong>{detail.comments_partial_videos}</strong> partial</span>
+            {/if}
+            {#if detail.comments_unavailable_videos > 0}
+              <span><strong>{detail.comments_unavailable_videos}</strong> unavailable/disabled</span>
+            {/if}
+            {#if detail.comments_failed_videos > 0}
+              <span class="err-txt"><strong>{detail.comments_failed_videos}</strong> failed</span>
+            {/if}
+          </div>
+        </div>
+      {:else}
+        <div class="comments-summary-box muted">
+          Comment archiving was disabled for this job.
         </div>
       {/if}
 
@@ -344,6 +372,30 @@
   }
   .pipe-active strong { color: var(--accent); }
   .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .comments-summary-box {
+    margin-top: 0.95rem;
+    padding: 0.72rem 0.9rem;
+    border-radius: var(--radius-sm);
+    background: var(--bg-elev-2);
+    border: 1px solid var(--border);
+    font-size: 0.85rem;
+  }
+  .comments-summary-title {
+    font-size: 0.76rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    font-weight: 640;
+    margin-bottom: 0.35rem;
+  }
+  .comments-summary-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
+  }
+  .warn-txt { color: var(--warn-text, #f5b342); }
+  .err-txt { color: var(--danger-text); }
 
   .col-rows, .failures { display: flex; flex-direction: column; gap: 0.55rem; }
   .col-row {

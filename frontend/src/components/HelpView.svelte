@@ -69,19 +69,29 @@
     </section>
 
     <section class="card">
-      <h2>6. ZIP archive &amp; offline viewer</h2>
+      <h2>6. Comments &amp; replies</h2>
       <p>
-        Extract the entire ZIP archive to a folder on your computer. Every Collection is stored in its own subfolder alongside <code>manifest.json</code> and a standalone <code>index.html</code> viewer.
+        By default, <strong>Archive text comments and replies</strong> is enabled. Publicly accessible text comments and nested replies are saved as versioned JSON files under <code>comments/</code> inside your ZIP archive.
       </p>
       <p class="muted">
-        Open <code>index.html</code> in your browser, select the extracted archive folder when prompted, and browse or watch your videos with vertical scroll/swipe and keyboard shortcuts. No server or internet connection is required.
+        Only text is preserved — image, GIF, sticker attachments, and profile pictures are omitted. Each video tracks whether its comments are complete, partial, unavailable, disabled, or failed, and a comment failure never stops a video from downloading.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>7. ZIP archive &amp; offline viewer</h2>
+      <p>
+        Extract the entire ZIP archive to a folder on your computer. Every Collection is stored in its own subfolder alongside <code>comments/</code>, <code>manifest.json</code>, and a standalone <code>index.html</code> viewer.
+      </p>
+      <p class="muted">
+        Open <code>index.html</code> in your browser, select the extracted archive folder when prompted, and browse videos alongside their expandable comment threads and local offline search. No server or internet connection is required.
       </p>
     </section>
 
     <section class="card highlight-warn">
-      <h2>7. 24-hour retention policy</h2>
+      <h2>8. 24-hour retention policy</h2>
       <p>
-        All downloaded videos, temporary processing files, and generated ZIP archives are <strong>automatically deleted exactly 24 hours after a job reaches a terminal state</strong> (completed, completed with warnings, failed, or cancelled).
+        All downloaded videos, archived comment JSON files, temporary processing files, and generated ZIP archives are <strong>automatically deleted exactly 24 hours after a job reaches a terminal state</strong> (completed, completed with warnings, failed, or cancelled).
       </p>
       <p class="muted">
         This countdown is fixed and does not reset when you log in, check history, or download the ZIP. Your account and job history remain intact with an <strong>Expired</strong> indicator.

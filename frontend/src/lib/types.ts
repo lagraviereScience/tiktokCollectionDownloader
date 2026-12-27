@@ -33,6 +33,7 @@ export interface JobSummary {
   profile_username: string;
   encoding_mode: EncodingMode;
   max_video_size_bytes: number | null;
+  include_comments: boolean;
   status: string;
   stage_message: string;
   current_collection: string | null;
@@ -41,6 +42,12 @@ export interface JobSummary {
   total_videos: number;
   completed_videos: number;
   failed_videos: number;
+  comments_complete_videos: number;
+  comments_partial_videos: number;
+  comments_unavailable_videos: number;
+  comments_failed_videos: number;
+  total_text_comments: number;
+  total_replies_retrieved: number;
   archive_size_bytes: number | null;
   archive_ready: boolean;
   error_summary: string | null;
@@ -79,6 +86,13 @@ export interface JobPipelineCounts {
   encoding: number;
   completed: number;
   failed: number;
+  comments_pending: number;
+  comments_fetching: number;
+  comments_complete: number;
+  comments_partial: number;
+  comments_unavailable: number;
+  comments_failed: number;
+  comments_skipped: number;
 }
 
 export interface JobDetail extends JobSummary {

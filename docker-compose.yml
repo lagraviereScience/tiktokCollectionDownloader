@@ -12,7 +12,7 @@ x-logging: &default-logging
 
 services:
   exit-tiktok:
-    image: exit-tiktok:0.5.0
+    image: exit-tiktok:0.6.0
     container_name: exit-tiktok
     pull_policy: never
     restart: unless-stopped
@@ -48,6 +48,14 @@ services:
       DOWNLOAD_RETRY_BACKOFF_MAX_SECONDS: "60"
       DOWNLOAD_MAX_RETRIES: "3"
       YTDLP_CONCURRENT_FRAGMENTS: "1"
+      MAX_CONCURRENT_COMMENTS: "4"
+      COMMENT_START_INTERVAL_MS: "250"
+      COMMENT_PAGE_SIZE: "50"
+      COMMENT_MAX_ROOT_PAGES: "500"
+      COMMENT_MAX_REPLY_PAGES: "100"
+      COMMENT_RETRY_BACKOFF_BASE_SECONDS: "2"
+      COMMENT_RETRY_BACKOFF_MAX_SECONDS: "60"
+      COMMENT_MAX_RETRIES: "3"
       ENABLE_GPU_ENCODING: "true"
       SESSION_TTL_DAYS: "30"
       RETENTION_CLEANUP_INTERVAL_SECS: "600"

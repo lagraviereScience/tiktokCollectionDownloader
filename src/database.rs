@@ -165,6 +165,28 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     add_column_if_missing(pool, "job_videos", "raw_path", "TEXT").await?;
     add_column_if_missing(pool, "job_videos", "encoder_used", "TEXT").await?;
 
+    // Additive comment-archiving columns (enabled by default for new jobs;
+    // existing legacy jobs default to include_comments = 0 if needed via backfill? Actually keep DEFAULT 1 for new jobs;
+    // existing schema has no active jobs in prod.)
+    add_column_if_missing(pool, "jobs", "include_comments", "INTEGER NOT NULL DEFAULT 1").await?;
+    add_column_if_missing(pool, "jobs", "comments_complete_videos", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(pool, "jobs", "comments_partial_videos", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(pool, "jobs", "comments_unavailable_videos", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(pool, "jobs", "comments_failed_videos", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(pool, "jobs", "total_text_comments", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(pool, "jobs", "total_replies_retrieved", "INTEGER NOT NULL DEFAULT 0").await?;
+
+    add_column_if_missing(pool, "job_videos", "comment_status", "TEXT NOT NULL DEFAULT 'pending'").await?;
+    add_column_if_missing(pool, "job_videos", "comment_source", "TEXT").await?;
+    add_column_if_missing(pool, "job_videos", "comment_relative_path", "TEXT").await?;
+    add_column_if_missing(pool, "job_videos", "comment_root_count", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(pool, "job_videos", "comment_reply_count", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(pool, "job_videos", "comment_text_retained", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(pool, "job_videos", "comment_media_skipped", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(pool, "job_videos", "comment_pages_retrieved", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(pool, "job_videos", "comment_error", "TEXT").await?;
+    add_column_if_missing(pool, "job_videos", "comment_archived_at", "TEXT").await?;
+
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_jobs_artifacts_expire ON jobs(artifacts_expire_at);",
     )

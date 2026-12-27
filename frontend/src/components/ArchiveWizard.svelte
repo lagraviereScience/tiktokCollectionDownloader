@@ -13,6 +13,7 @@
   let selectedIds = $state<Set<string>>(new Set());
   let encodingMode = $state<EncodingMode>('preserve_source');
   let maxSizeInput = $state('');
+  let includeComments = $state(true);
   let submitError = $state('');
   let submitting = $state(false);
 
@@ -111,7 +112,8 @@
           video_count: c.video_count
         })),
         encoding_mode: encodingMode,
-        max_video_size_mb: maxMb
+        max_video_size_mb: maxMb,
+        include_comments: includeComments
       });
       onJobCreated(job);
     } catch (err) {
@@ -284,6 +286,22 @@
             When set, this becomes a hard per-video ceiling overriding the default mode. Oversized outputs are re-encoded with two-pass bitrate budgeting or reported as failed — never silently included.
           </p>
         </div>
+
+        <div class="size-limit-box">
+          <label class="comments-option" for="includeCommentsToggle">
+            <input
+              id="includeCommentsToggle"
+              type="checkbox"
+              bind:checked={includeComments}
+            />
+            <span class="comments-option-text">
+              <strong>Archive text comments and replies</strong>
+              <span class="hint">
+                Preserve publicly accessible text comments and replies alongside your videos. Image, GIF, and sticker attachments are omitted.
+              </span>
+            </span>
+          </label>
+        </div>
       </section>
 
       <section class="card review-card">
@@ -291,7 +309,7 @@
           <div>
             <h2>Ready to download</h2>
             <p class="muted tabular">
-              @{discovery.username} · {selectedCollections.length} Collection{selectedCollections.length === 1 ? '' : 's'} · ~{totalSelectedVideos} videos · {encodingLabel(encodingMode)}{maxSizeInput.trim() ? ` · max ${maxSizeInput.trim()} MB/video` : ''}
+              @{discovery.username} · {selectedCollections.length} Collection{selectedCollections.length === 1 ? '' : 's'} · ~{totalSelectedVideos} videos · {encodingLabel(encodingMode)}{includeComments ? ' · with text comments' : ' · no comments'}{maxSizeInput.trim() ? ` · max ${maxSizeInput.trim()} MB/video` : ''}
             </p>
           </div>
           <button
@@ -540,6 +558,32 @@
   .launch-btn {
     padding: 0.75rem 1.8rem;
     font-size: 0.98rem;
+  }
+
+  .comments-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    cursor: pointer;
+  }
+  .comments-option input[type='checkbox'] {
+    accent-color: var(--accent);
+    width: 18px;
+    height: 18px;
+    margin-top: 0.15rem;
+    flex-shrink: 0;
+  }
+  .comments-option-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+  .comments-option-text strong {
+    font-size: 0.96rem;
+    color: var(--text);
+  }
+  .comments-option-text .hint {
+    margin: 0;
   }
 
   @media (max-width: 720px) {

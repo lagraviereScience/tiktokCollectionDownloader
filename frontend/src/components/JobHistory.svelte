@@ -58,6 +58,14 @@
             </div>
             <div class="meta tabular">
               {formatDate(job.created_at)} · {job.total_collections} collection{job.total_collections === 1 ? '' : 's'} · {job.completed_videos}/{job.total_videos} videos
+              {#if job.include_comments}
+                · {job.total_text_comments.toLocaleString()} comment{job.total_text_comments === 1 ? '' : 's'}
+                {#if job.comments_partial_videos > 0}
+                  ({job.comments_partial_videos} partial)
+                {/if}
+              {:else}
+                · no comments
+              {/if}
               {#if job.failed_videos > 0}
                 · {job.failed_videos} failed
               {/if}

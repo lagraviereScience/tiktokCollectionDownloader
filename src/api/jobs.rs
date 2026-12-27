@@ -49,6 +49,9 @@ pub struct CreateJobRequest {
     pub encoding_mode: Option<EncodingMode>,
     /// Optional maximum size per individual video in decimal MB (1 MB = 1,000,000 bytes).
     pub max_video_size_mb: Option<f64>,
+    /// Archive publicly accessible text comments and replies (defaults to true).
+    #[serde(default)]
+    pub include_comments: Option<bool>,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -58,6 +61,7 @@ pub struct JobSummary {
     pub profile_username: String,
     pub encoding_mode: String,
     pub max_video_size_bytes: Option<i64>,
+    pub include_comments: bool,
     pub status: String,
     pub stage_message: String,
     pub current_collection: Option<String>,
@@ -66,6 +70,12 @@ pub struct JobSummary {
     pub total_videos: i64,
     pub completed_videos: i64,
     pub failed_videos: i64,
+    pub comments_complete_videos: i64,
+    pub comments_partial_videos: i64,
+    pub comments_unavailable_videos: i64,
+    pub comments_failed_videos: i64,
+    pub total_text_comments: i64,
+    pub total_replies_retrieved: i64,
     pub archive_size_bytes: Option<i64>,
     pub archive_ready: bool,
     pub error_summary: Option<String>,
@@ -107,6 +117,13 @@ pub struct JobPipelineCounts {
     pub encoding: i64,
     pub completed: i64,
     pub failed: i64,
+    pub comments_pending: i64,
+    pub comments_fetching: i64,
+    pub comments_complete: i64,
+    pub comments_partial: i64,
+    pub comments_unavailable: i64,
+    pub comments_failed: i64,
+    pub comments_skipped: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -177,13 +194,14 @@ pub async fn create_job(
 
     let mut tx = state.pool.begin().await?;
     let resolved_encoding_mode = payload.encoding_mode.unwrap_or(EncodingMode::PreserveSource);
+    let include_comments = payload.include_comments.unwrap_or(true);
 
     sqlx::query(
         r#"
         INSERT INTO jobs (
             id, user_id, profile_url, profile_username, encoding_mode, max_video_size_bytes,
-            status, stage_message, total_collections, total_videos, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'queued', 'Queued and waiting for worker...', ?, ?, ?, ?)
+            include_comments, status, stage_message, total_collections, total_videos, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 'Queued and waiting for worker...', ?, ?, ?, ?)
         "#,
     )
     .bind(&job_id)
@@ -192,6 +210,7 @@ pub async fn create_job(
     .bind(&normalized.username)
     .bind(resolved_encoding_mode.as_str())
     .bind(max_size_bytes)
+    .bind(if include_comments { 1 } else { 0 })
     .bind(payload.collections.len() as i64)
     .bind(total_reported)
     .bind(&now)
@@ -245,8 +264,10 @@ pub async fn list_jobs(
     let rows = sqlx::query_as::<_, JobSummary>(
         r#"
         SELECT id, profile_url, profile_username, encoding_mode, max_video_size_bytes,
-               status, stage_message, current_collection, current_video,
+               include_comments, status, stage_message, current_collection, current_video,
                total_collections, total_videos, completed_videos, failed_videos,
+               comments_complete_videos, comments_partial_videos, comments_unavailable_videos,
+               comments_failed_videos, total_text_comments, total_replies_retrieved,
                archive_size_bytes, archive_ready, error_summary,
                created_at, updated_at, started_at, finished_at,
                artifacts_expire_at, artifacts_deleted_at, artifacts_status
@@ -339,6 +360,25 @@ pub async fn get_job(
             "encoding" => pipeline.encoding = cnt,
             "completed" => pipeline.completed = cnt,
             "failed" => pipeline.failed = cnt,
+            _ => {}
+        }
+    }
+
+    let comment_counts: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT comment_status, COUNT(*) FROM job_videos WHERE job_id = ? GROUP BY comment_status",
+    )
+    .bind(&job_id)
+    .fetch_all(&state.pool)
+    .await?;
+    for (st, cnt) in comment_counts {
+        match st.as_str() {
+            "pending" => pipeline.comments_pending = cnt,
+            "fetching" => pipeline.comments_fetching = cnt,
+            "complete" => pipeline.comments_complete = cnt,
+            "partial" => pipeline.comments_partial = cnt,
+            "unavailable" | "disabled" => pipeline.comments_unavailable += cnt,
+            "failed" => pipeline.comments_failed = cnt,
+            "skipped" => pipeline.comments_skipped = cnt,
             _ => {}
         }
     }
@@ -547,8 +587,10 @@ async fn fetch_job_summary(
     let row = sqlx::query_as::<_, JobSummary>(
         r#"
         SELECT id, profile_url, profile_username, encoding_mode, max_video_size_bytes,
-               status, stage_message, current_collection, current_video,
+               include_comments, status, stage_message, current_collection, current_video,
                total_collections, total_videos, completed_videos, failed_videos,
+               comments_complete_videos, comments_partial_videos, comments_unavailable_videos,
+               comments_failed_videos, total_text_comments, total_replies_retrieved,
                archive_size_bytes, archive_ready, error_summary,
                created_at, updated_at, started_at, finished_at,
                artifacts_expire_at, artifacts_deleted_at, artifacts_status
