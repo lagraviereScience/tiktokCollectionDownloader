@@ -195,15 +195,24 @@ pub async fn enumerate_collection_videos(
     Ok(entries)
 }
 
-/// Choose the best yt-dlp format selector for the requested encoding mode.
+/// Choose the best yt-dlp format selector for the requested encoding mode and H.265 preference.
+/// - When `avoid_h265` is true: strictly prefer non-watermarked H.264/AVC formats first
+///   (matching both `h264` and `avc` codec labels exposed by yt-dlp on TikTok), falling back
+///   to best non-watermarked source so FFmpeg can transcode to H.264 `yuv420p` when needed.
 /// - `preserve_source` (default, no compression): prefer mid-level <=720p H.264 (non-watermarked)
-///   for universal offline playback without transcoding; fall back to <=720p any codec, then best
+///   for broad offline playback without transcoding; fall back to <=720p any codec, then best
 ///   available non-watermarked source (including audio-only TikTok posts).
 /// - `as_is` / `normal` / `aggressive`: best non-watermarked source.
-pub fn format_selector_for_mode(mode: crate::encoding::ffmpeg::EncodingMode) -> &'static str {
+pub fn format_selector_for_mode(
+    mode: crate::encoding::ffmpeg::EncodingMode,
+    avoid_h265: bool,
+) -> &'static str {
+    if avoid_h265 {
+        return "bestvideo[vcodec^=h264][format_id!=download]+bestaudio/best[vcodec^=h264][format_id!=download]/bestvideo[vcodec^=avc][format_id!=download]+bestaudio/best[vcodec^=avc][format_id!=download]/bestvideo[format_id!=download]+bestaudio/best[format_id!=download]/best";
+    }
     match mode {
         crate::encoding::ffmpeg::EncodingMode::PreserveSource => {
-            "bestvideo[height<=720][vcodec^=avc][format_id!=download]+bestaudio/best[height<=720][vcodec^=avc][format_id!=download]/bestvideo[height<=720][format_id!=download]+bestaudio/best[height<=720][format_id!=download]/best[format_id!=download]/best"
+            "bestvideo[height<=720][vcodec^=h264][format_id!=download]+bestaudio/best[height<=720][vcodec^=h264][format_id!=download]/bestvideo[height<=720][vcodec^=avc][format_id!=download]+bestaudio/best[height<=720][vcodec^=avc][format_id!=download]/bestvideo[height<=720][format_id!=download]+bestaudio/best[height<=720][format_id!=download]/best[format_id!=download]/best"
         }
         _ => "bestvideo[format_id!=download]+bestaudio/best[format_id!=download]/best",
     }
@@ -356,5 +365,13 @@ mod tests {
             extract_origin_host("https://www.tiktok.com/@user/video/123"),
             "www.tiktok.com"
         );
+    }
+
+    #[test]
+    fn avoid_h265_selector_prefers_h264_and_avc_over_other_codecs() {
+        let sel = format_selector_for_mode(crate::encoding::ffmpeg::EncodingMode::PreserveSource, true);
+        assert!(sel.starts_with("bestvideo[vcodec^=h264][format_id!=download]"));
+        assert!(sel.contains("vcodec^=avc"));
+        assert!(sel.ends_with("/best"));
     }
 }

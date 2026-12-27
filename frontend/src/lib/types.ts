@@ -34,6 +34,7 @@ export interface JobSummary {
   encoding_mode: EncodingMode;
   max_video_size_bytes: number | null;
   include_comments: boolean;
+  avoid_h265: boolean;
   status: string;
   stage_message: string;
   current_collection: string | null;

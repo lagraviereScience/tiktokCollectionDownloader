@@ -532,8 +532,8 @@ impl WorkerHandle {
     }
 
     async fn run_job(&self, job_id: &str, cancel: CancellationToken) {
-        let job_row: Option<(String, String, String, String, Option<i64>, i64)> = sqlx::query_as(
-            "SELECT user_id, profile_url, profile_username, encoding_mode, max_video_size_bytes, include_comments FROM jobs WHERE id = ?",
+        let job_row: Option<(String, String, String, String, Option<i64>, i64, i64)> = sqlx::query_as(
+            "SELECT user_id, profile_url, profile_username, encoding_mode, max_video_size_bytes, include_comments, avoid_h265 FROM jobs WHERE id = ?",
         )
         .bind(job_id)
         .fetch_optional(&self.pool)
@@ -541,13 +541,14 @@ impl WorkerHandle {
         .ok()
         .flatten();
 
-        let Some((user_id, profile_url, profile_username, encoding_mode_str, max_size_opt, include_comments_int)) =
+        let Some((user_id, profile_url, profile_username, encoding_mode_str, max_size_opt, include_comments_int, avoid_h265_int)) =
             job_row
         else {
             return;
         };
 
         let include_comments = include_comments_int != 0;
+        let avoid_h265 = avoid_h265_int != 0;
         let encoding_mode = EncodingMode::from_db(&encoding_mode_str);
         let max_size_bytes = max_size_opt.map(|v| v as u64).filter(|v| *v > 0);
 
@@ -809,6 +810,7 @@ impl WorkerHandle {
                             encoding_mode,
                             max_size_bytes,
                             include_comments,
+                            avoid_h265,
                             tok,
                         )
                         .await;
@@ -997,6 +999,7 @@ impl WorkerHandle {
             profile_url,
             encoding_mode: encoding_mode.as_str().to_string(),
             max_video_size_bytes: max_size_bytes,
+            avoid_h265,
             comments_included: include_comments,
             total_collections: manifest_cols.len(),
             total_videos: videos_to_pack.len(),
@@ -1110,6 +1113,7 @@ impl WorkerHandle {
         encoding_mode: EncodingMode,
         max_size_bytes: Option<u64>,
         include_comments: bool,
+        avoid_h265: bool,
         cancel: CancellationToken,
     ) {
         if cancel.is_cancelled() {
@@ -1130,6 +1134,7 @@ impl WorkerHandle {
                     processed_dir,
                     encoding_mode,
                     max_size_bytes,
+                    avoid_h265,
                     cancel.clone(),
                 )
                 .await;
@@ -1244,6 +1249,7 @@ impl WorkerHandle {
         processed_dir: &PathBuf,
         encoding_mode: EncodingMode,
         max_size_bytes: Option<u64>,
+        avoid_h265: bool,
         cancel: CancellationToken,
     ) {
         if cancel.is_cancelled() {
@@ -1251,7 +1257,7 @@ impl WorkerHandle {
         }
 
         // Stage 1: Download (skip if already downloaded & file still exists from crash recovery)
-        let format_selector = format_selector_for_mode(encoding_mode);
+        let format_selector = format_selector_for_mode(encoding_mode, avoid_h265);
         let raw_path = if item.status == "downloaded" {
             match item.raw_path.as_deref().map(PathBuf::from) {
                 Some(p) if p.exists() => p,
@@ -1291,8 +1297,17 @@ impl WorkerHandle {
         let passlog_prefix = downloads_dir.join(format!("passlog-{}", item.row_id));
 
         let raw_size = tokio::fs::metadata(&raw_path).await.map(|m| m.len()).unwrap_or(0);
+        let needs_compat = if avoid_h265 {
+            match crate::encoding::ffmpeg::probe_media(&self.config.ffprobe_bin, &raw_path).await {
+                Ok(info) => !crate::encoding::ffmpeg::is_browser_compatible_h264(&info),
+                Err(_) => true,
+            }
+        } else {
+            false
+        };
         let needs_compression = !encoding_mode.is_no_compression()
-            || max_size_bytes.map(|limit| raw_size > limit).unwrap_or(false);
+            || max_size_bytes.map(|limit| raw_size > limit).unwrap_or(false)
+            || needs_compat;
 
         let comp_permit = if needs_compression {
             let Some(p) = self.compression_scheduler.acquire(user_id, &cancel).await else {
@@ -1316,7 +1331,9 @@ impl WorkerHandle {
         .execute(&self.pool)
         .await;
 
-        let stage_msg = if needs_compression {
+        let stage_msg = if needs_compat && encoding_mode.is_no_compression() {
+            format!("Converting video from '{}' to H.264 for compatibility...", item.col_name)
+        } else if needs_compression {
             format!("Compressing video from '{}' ({})...", item.col_name, encoding_mode.as_str())
         } else {
             format!("Preserving original streams from '{}' (no compression)...", item.col_name)
@@ -1344,6 +1361,7 @@ impl WorkerHandle {
             max_size_bytes,
             &passlog_prefix,
             use_gpu,
+            avoid_h265,
         )
         .await;
         let enc_elapsed_ms = enc_start.elapsed().as_millis() as u64;

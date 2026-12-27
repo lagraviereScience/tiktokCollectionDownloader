@@ -169,6 +169,7 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     // existing legacy jobs default to include_comments = 0 if needed via backfill? Actually keep DEFAULT 1 for new jobs;
     // existing schema has no active jobs in prod.)
     add_column_if_missing(pool, "jobs", "include_comments", "INTEGER NOT NULL DEFAULT 1").await?;
+    add_column_if_missing(pool, "jobs", "avoid_h265", "INTEGER NOT NULL DEFAULT 0").await?;
     add_column_if_missing(pool, "jobs", "comments_complete_videos", "INTEGER NOT NULL DEFAULT 0").await?;
     add_column_if_missing(pool, "jobs", "comments_partial_videos", "INTEGER NOT NULL DEFAULT 0").await?;
     add_column_if_missing(pool, "jobs", "comments_unavailable_videos", "INTEGER NOT NULL DEFAULT 0").await?;

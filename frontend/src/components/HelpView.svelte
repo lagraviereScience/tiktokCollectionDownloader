@@ -54,6 +54,7 @@
         <li><strong>Original (Default):</strong> No compression. Selects a sensible ~720p source when available and keeps streams intact without transcoding.</li>
         <li><strong>As is (Highest):</strong> No compression. Downloads the highest available quality unless a size limit forces encoding.</li>
         <li><strong>Normal / Aggressive compression:</strong> Optional H.264 re-encoding to reduce storage size, with audio quality always prioritized.</li>
+        <li><strong>Avoid H.265 (maximum compatibility):</strong> Optional compatibility setting (off by default). Prefers non-watermarked H.264/AVC streams and converts H.265/non-H.264 videos to H.264 (<code>yuv420p</code>) so your offline archive plays reliably on more browsers (including Linux Firefox without system HEVC codecs). May increase processing time and file size.</li>
         <li><strong>Maximum individual video size:</strong> When set (in decimal MB), this hard limit overrides the default mode and triggers re-encoding so no included video exceeds it.</li>
       </ul>
     </section>

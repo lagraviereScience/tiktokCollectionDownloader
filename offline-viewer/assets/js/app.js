@@ -60,11 +60,19 @@
 
   const closePlayerBtn = $("closePlayerBtn");
   const playerCounter = $("playerCounter");
+  const fullscreenBtn = $("fullscreenBtn");
+  const fsEnterIcon = $("fsEnterIcon");
+  const fsExitIcon = $("fsExitIcon");
   const playerMuteBtn = $("playerMuteBtn");
   const volOnIcon = $("volOnIcon");
   const volOffIcon = $("volOffIcon");
   const playerStage = $("playerStage");
+  const playerViewport = $("playerViewport");
   const videoEl = $("videoEl");
+  const audioOnlyCard = $("audioOnlyCard");
+  const playbackErrorCard = $("playbackErrorCard");
+  const playbackErrorTitle = $("playbackErrorTitle");
+  const playbackErrorText = $("playbackErrorText");
   const autoplayHint = $("autoplayHint");
   const playerCollection = $("playerCollection");
   const playerTitle = $("playerTitle");
@@ -467,22 +475,87 @@
     state.currentIndex = -1;
   }
 
+  function isHevcCodec(codecsStr) {
+    const s = String(codecsStr || "").toLowerCase();
+    return s.startsWith("hevc") || s.startsWith("h265") || s.includes("hvc1") || s.includes("hev1");
+  }
+
+  function isAudioOnlyItem(v) {
+    const s = String(v.codecs || "").toLowerCase();
+    return s.startsWith("none/");
+  }
+
+  function hidePlayerCards() {
+    audioOnlyCard.classList.add("hidden");
+    playbackErrorCard.classList.add("hidden");
+    playbackErrorTitle.textContent = "Video could not be played";
+    playbackErrorText.textContent = "";
+    videoEl.classList.remove("hidden");
+  }
+
+  function showPlaybackError(v, reason) {
+    autoplayHint.classList.add("hidden");
+    audioOnlyCard.classList.add("hidden");
+    const hevc = isHevcCodec(v && v.codecs);
+    if (hevc) {
+      playbackErrorTitle.textContent = "H.265 / HEVC video not supported by this browser";
+      playbackErrorText.textContent =
+        "This archived video uses H.265/HEVC, and your browser cannot decode it natively without the required OS or system codec (common on Linux Firefox). Re-archive with \"Avoid H.265 (maximum compatibility)\" enabled, or open the file in a browser/player with HEVC support (such as VLC or mpv).";
+    } else {
+      playbackErrorTitle.textContent = "Video could not be played";
+      playbackErrorText.textContent =
+        reason || "This browser could not decode the selected file.";
+    }
+    playbackErrorCard.classList.remove("hidden");
+  }
+
+  function updateOrientationMetadata() {
+    const w = videoEl.videoWidth || 0;
+    const h = videoEl.videoHeight || 0;
+    if (w > 0 && h > 0) {
+      let orient = "square";
+      if (w > h) orient = "landscape";
+      else if (h > w) orient = "portrait";
+      playerViewport.setAttribute("data-orientation", orient);
+      playerViewport.setAttribute("data-dimensions", `${w}x${h}`);
+    } else {
+      playerViewport.removeAttribute("data-orientation");
+      playerViewport.removeAttribute("data-dimensions");
+    }
+  }
+
+  function buildPlayerSub(v) {
+    const parts = [];
+    if (v.uploader) parts.push(`@${v.uploader}`);
+    const liveW = videoEl.videoWidth || 0;
+    const liveH = videoEl.videoHeight || 0;
+    if (liveW > 0 && liveH > 0) parts.push(`${liveW}x${liveH}`);
+    else if (v.resolution) parts.push(v.resolution);
+    parts.push(formatBytes(v.file_size_bytes));
+    if (v.codecs) parts.push(v.codecs);
+    return parts.join(" · ");
+  }
+
   async function loadCurrentVideo() {
     const v = state.filteredVideos[state.currentIndex];
     if (!v) return;
     const mySeq = ++state.loadSeq;
     revokeCurrentUrl();
+    hidePlayerCards();
     autoplayHint.classList.add("hidden");
+    playerViewport.removeAttribute("data-orientation");
+    playerViewport.removeAttribute("data-dimensions");
+
+    const audioOnly = isAudioOnlyItem(v);
+    if (audioOnly) {
+      audioOnlyCard.classList.remove("hidden");
+      videoEl.classList.add("hidden");
+    }
 
     playerCounter.textContent = `${state.currentIndex + 1} / ${state.filteredVideos.length}`;
     playerCollection.textContent = state.currentCollection ? state.currentCollection.name : "";
     playerTitle.textContent = v.title || v.filename;
-    const parts = [];
-    if (v.uploader) parts.push(`@${v.uploader}`);
-    if (v.resolution) parts.push(v.resolution);
-    parts.push(formatBytes(v.file_size_bytes));
-    if (v.codecs) parts.push(v.codecs);
-    playerSub.textContent = parts.join(" · ");
+    playerSub.textContent = buildPlayerSub(v);
 
     prevVideoBtn.disabled = state.currentIndex <= 0;
     nextVideoBtn.disabled = state.currentIndex >= state.filteredVideos.length - 1;
@@ -496,8 +569,7 @@
     const rel = normalizePath(v.relative_path || "");
     const entry = state.fileMap.get(rel);
     if (!entry) {
-      autoplayHint.textContent = "Video file not found in selected folder";
-      autoplayHint.classList.remove("hidden");
+      showPlaybackError(v, "Video file was not found in the selected archive folder.");
       return;
     }
 
@@ -511,8 +583,13 @@
       await videoEl.play();
       updatePlayPauseIcons();
     } catch (_) {
-      autoplayHint.textContent = "Tap video to play";
-      autoplayHint.classList.remove("hidden");
+      if (mySeq !== state.loadSeq) return;
+      if (videoEl.error) {
+        showPlaybackError(v, videoEl.error.message || "");
+      } else {
+        autoplayHint.textContent = audioOnly ? "Press play to listen" : "Tap video to play";
+        autoplayHint.classList.remove("hidden");
+      }
       updatePlayPauseIcons();
     }
   }
@@ -887,6 +964,41 @@
     }
   }
 
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      if (playerOverlay.requestFullscreen) {
+        playerOverlay.requestFullscreen().catch(() => {});
+      }
+    } else if (document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+  }
+
+  document.addEventListener("fullscreenchange", () => {
+    const active = Boolean(document.fullscreenElement);
+    fsEnterIcon.classList.toggle("hidden", active);
+    fsExitIcon.classList.toggle("hidden", !active);
+  });
+
+  fullscreenBtn.addEventListener("click", toggleFullscreen);
+
+  videoEl.addEventListener("loadedmetadata", () => {
+    updateOrientationMetadata();
+    const v = state.filteredVideos[state.currentIndex];
+    if (v) {
+      playerSub.textContent = buildPlayerSub(v);
+      if (isFinite(videoEl.duration) && videoEl.duration > 0) {
+        timeDuration.textContent = formatDuration(videoEl.duration);
+      }
+    }
+  });
+
+  videoEl.addEventListener("error", () => {
+    const v = state.filteredVideos[state.currentIndex];
+    if (!v || !videoEl.getAttribute("src")) return;
+    showPlaybackError(v, videoEl.error ? videoEl.error.message : "");
+  });
+
   closePlayerBtn.addEventListener("click", closePlayer);
   toggleCommentsBtn.addEventListener("click", () => setCommentsPanelOpen(!state.commentsOpen));
   closeCommentsBtn.addEventListener("click", () => setCommentsPanelOpen(false));
@@ -932,8 +1044,8 @@
     videoEl.currentTime = (Number(seekBar.value) / 1000) * videoEl.duration;
   });
 
-  // Vertical wheel navigation inside current Collection
-  playerStage.addEventListener("wheel", (e) => {
+  // Vertical wheel navigation inside current Collection (ignore wheel scrolling inside comments panel)
+  playerViewport.addEventListener("wheel", (e) => {
     if (state.wheelLock || Math.abs(e.deltaY) < 28) return;
     e.preventDefault();
     state.wheelLock = true;
@@ -942,13 +1054,13 @@
   }, { passive: false });
 
   // Mobile touch swipe navigation (swipe up = next, swipe down = previous)
-  playerStage.addEventListener("touchstart", (e) => {
+  playerViewport.addEventListener("touchstart", (e) => {
     if (e.touches.length === 1) {
       state.touchStartY = e.touches[0].clientY;
     }
   }, { passive: true });
 
-  playerStage.addEventListener("touchend", (e) => {
+  playerViewport.addEventListener("touchend", (e) => {
     if (state.touchStartY === null || !e.changedTouches.length) return;
     const dy = state.touchStartY - e.changedTouches[0].clientY;
     state.touchStartY = null;
@@ -986,6 +1098,9 @@
     } else if (e.key === "c" || e.key === "C") {
       e.preventDefault();
       setCommentsPanelOpen(!state.commentsOpen);
+    } else if (e.key === "f" || e.key === "F") {
+      e.preventDefault();
+      toggleFullscreen();
     }
   });
 })();

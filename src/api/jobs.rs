@@ -52,6 +52,9 @@ pub struct CreateJobRequest {
     /// Archive publicly accessible text comments and replies (defaults to true).
     #[serde(default)]
     pub include_comments: Option<bool>,
+    /// Prefer H.264/AVC and convert H.265/non-H.264 videos to H.264 yuv420p for maximum compatibility.
+    #[serde(default)]
+    pub avoid_h265: bool,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -62,6 +65,7 @@ pub struct JobSummary {
     pub encoding_mode: String,
     pub max_video_size_bytes: Option<i64>,
     pub include_comments: bool,
+    pub avoid_h265: bool,
     pub status: String,
     pub stage_message: String,
     pub current_collection: Option<String>,
@@ -195,13 +199,14 @@ pub async fn create_job(
     let mut tx = state.pool.begin().await?;
     let resolved_encoding_mode = payload.encoding_mode.unwrap_or(EncodingMode::PreserveSource);
     let include_comments = payload.include_comments.unwrap_or(true);
+    let avoid_h265 = payload.avoid_h265;
 
     sqlx::query(
         r#"
         INSERT INTO jobs (
             id, user_id, profile_url, profile_username, encoding_mode, max_video_size_bytes,
-            include_comments, status, stage_message, total_collections, total_videos, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 'Queued and waiting for worker...', ?, ?, ?, ?)
+            include_comments, avoid_h265, status, stage_message, total_collections, total_videos, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 'Queued and waiting for worker...', ?, ?, ?, ?)
         "#,
     )
     .bind(&job_id)
@@ -211,6 +216,7 @@ pub async fn create_job(
     .bind(resolved_encoding_mode.as_str())
     .bind(max_size_bytes)
     .bind(if include_comments { 1 } else { 0 })
+    .bind(if avoid_h265 { 1 } else { 0 })
     .bind(payload.collections.len() as i64)
     .bind(total_reported)
     .bind(&now)
@@ -264,7 +270,7 @@ pub async fn list_jobs(
     let rows = sqlx::query_as::<_, JobSummary>(
         r#"
         SELECT id, profile_url, profile_username, encoding_mode, max_video_size_bytes,
-               include_comments, status, stage_message, current_collection, current_video,
+               include_comments, avoid_h265, status, stage_message, current_collection, current_video,
                total_collections, total_videos, completed_videos, failed_videos,
                comments_complete_videos, comments_partial_videos, comments_unavailable_videos,
                comments_failed_videos, total_text_comments, total_replies_retrieved,
@@ -587,7 +593,7 @@ async fn fetch_job_summary(
     let row = sqlx::query_as::<_, JobSummary>(
         r#"
         SELECT id, profile_url, profile_username, encoding_mode, max_video_size_bytes,
-               include_comments, status, stage_message, current_collection, current_video,
+               include_comments, avoid_h265, status, stage_message, current_collection, current_video,
                total_collections, total_videos, completed_videos, failed_videos,
                comments_complete_videos, comments_partial_videos, comments_unavailable_videos,
                comments_failed_videos, total_text_comments, total_replies_retrieved,

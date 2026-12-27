@@ -73,6 +73,7 @@ export const api = {
     encoding_mode: EncodingMode;
     max_video_size_mb: number | null;
     include_comments: boolean;
+    avoid_h265: boolean;
   }) =>
     request<JobSummary>('/api/jobs', {
       method: 'POST',

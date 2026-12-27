@@ -143,11 +143,25 @@ pub struct MediaInfo {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub video_codec: Option<String>,
+    pub pix_fmt: Option<String>,
     pub audio_codec: Option<String>,
     pub audio_bitrate_bps: Option<u64>,
     pub has_video: bool,
     pub has_audio: bool,
     pub file_size_bytes: u64,
+}
+
+/// Returns true when the media is already broadly browser-compatible without re-encoding
+/// (H.264 video with `yuv420p` pixel format, and either no audio or AAC/MP3 audio).
+pub fn is_browser_compatible_h264(info: &MediaInfo) -> bool {
+    if !info.has_video {
+        return true;
+    }
+    let v_ok = matches!(info.video_codec.as_deref(), Some("h264"));
+    let p_ok = matches!(info.pix_fmt.as_deref(), Some("yuv420p"));
+    let a_ok = !info.has_audio
+        || matches!(info.audio_codec.as_deref(), Some("aac" | "mp3"));
+    v_ok && p_ok && a_ok
 }
 
 impl MediaInfo {
@@ -328,6 +342,7 @@ pub async fn probe_media(ffprobe_bin: &str, path: &Path) -> Result<MediaInfo, St
     let mut width = None;
     let mut height = None;
     let mut video_codec = None;
+    let mut pix_fmt = None;
     let mut audio_codec = None;
     let mut audio_bitrate_bps = None;
     let mut has_audio = false;
@@ -337,6 +352,7 @@ pub async fn probe_media(ffprobe_bin: &str, path: &Path) -> Result<MediaInfo, St
             match s.get("codec_type").and_then(|v| v.as_str()) {
                 Some("video") if video_codec.is_none() => {
                     video_codec = s.get("codec_name").and_then(|v| v.as_str()).map(String::from);
+                    pix_fmt = s.get("pix_fmt").and_then(|v| v.as_str()).map(String::from);
                     width = s.get("width").and_then(|v| v.as_u64()).map(|n| n as u32);
                     height = s.get("height").and_then(|v| v.as_u64()).map(|n| n as u32);
                 }
@@ -358,6 +374,7 @@ pub async fn probe_media(ffprobe_bin: &str, path: &Path) -> Result<MediaInfo, St
         height,
         has_video: video_codec.is_some(),
         video_codec,
+        pix_fmt,
         audio_codec,
         audio_bitrate_bps,
         has_audio,
@@ -549,6 +566,7 @@ pub async fn process_video(
     max_size_bytes: Option<u64>,
     passlog_prefix: &Path,
     use_gpu: bool,
+    avoid_h265: bool,
 ) -> Result<EncodeResult, String> {
     let source = probe_media(ffprobe_bin, input).await?;
     let mut warnings = Vec::new();
@@ -584,9 +602,10 @@ pub async fn process_video(
     let needs_size_constrain = max_size_bytes
         .map(|limit| source.file_size_bytes > limit)
         .unwrap_or(false);
+    let needs_compat_transcode = avoid_h265 && !is_browser_compatible_h264(&source);
 
-    // Step 1: PreserveSource / AsIs lossless remux/copy when no size limit is exceeded (NO transcoding)
-    if mode.is_no_compression() && !needs_size_constrain {
+    // Step 1: PreserveSource / AsIs lossless remux/copy when no size limit or H.264 compatibility transcode is needed
+    if mode.is_no_compression() && !needs_size_constrain && !needs_compat_transcode {
         let remux_ok = run_ffmpeg_remux(ffmpeg_bin, input, output).await.is_ok();
         if !remux_ok {
             tokio::fs::copy(input, output)
@@ -618,16 +637,27 @@ pub async fn process_video(
         }
     }
 
-    // Step 2: Normal / Aggressive quality encode (GPU NVENC first when available, else CPU libx264)
-    if !needs_size_constrain && !mode.is_no_compression() {
+    // Step 2: Quality encode (Normal / Aggressive) OR H.264 compatibility transcode (Avoid H.265)
+    // For Avoid H.265 with no-compression mode, preserve FULL original resolution (even-dimension safe)
+    // so portrait 1080x1920 videos are never cropped or downscaled.
+    if !needs_size_constrain && (!mode.is_no_compression() || needs_compat_transcode) {
         let (crf, cq, cpu_preset, gpu_preset, max_h, audio_kbps) = match mode {
+            EncodingMode::PreserveSource | EncodingMode::AsIs => {
+                ("21", "22", "medium", "p4", 0u32, 160u32)
+            }
             EncodingMode::Normal => ("23", "25", "medium", "p4", 1080u32, 128u32),
             EncodingMode::Aggressive => ("30", "32", "fast", "p5", 720u32, 96u32),
-            EncodingMode::PreserveSource | EncodingMode::AsIs => unreachable!(),
         };
+        if needs_compat_transcode {
+            warnings.push(format!(
+                "Converted {} source to H.264 (yuv420p) for broad browser compatibility.",
+                source.video_codec.as_deref().unwrap_or("non-H.264")
+            ));
+        }
         let copy_audio = source.has_audio
             && source.audio_codec.as_deref() == Some("aac")
-            && source.audio_bitrate_bps.unwrap_or(u64::MAX) <= (audio_kbps as u64) * 1000;
+            && (mode.is_no_compression()
+                || source.audio_bitrate_bps.unwrap_or(u64::MAX) <= (audio_kbps as u64) * 1000);
 
         if use_gpu {
             match run_ffmpeg_nvenc_cq(
@@ -689,6 +719,12 @@ pub async fn process_video(
 
         if max_size_bytes.map(|limit| encoded_size <= limit).unwrap_or(true) {
             let final_info = probe_media(ffprobe_bin, output).await.unwrap_or_else(|_| source.clone());
+            if avoid_h265 && !is_browser_compatible_h264(&final_info) {
+                return Err(format!(
+                    "H.264 compatibility verification failed (got codec={:?}, pix_fmt={:?}).",
+                    final_info.video_codec, final_info.pix_fmt
+                ));
+            }
             return Ok(EncodeResult {
                 original_size_bytes: source.file_size_bytes,
                 final_size_bytes: encoded_size,
@@ -877,7 +913,11 @@ async fn run_ffmpeg_nvenc_cq(
     copy_audio: bool,
     audio_kbps: u32,
 ) -> Result<(), String> {
-    let scale = format!("scale=-2:'min(ih,{max_height})'");
+    let scale = if max_height == 0 {
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string()
+    } else {
+        format!("scale=-2:'min(ih,{max_height})'")
+    };
     let mut cmd = Command::new(ffmpeg_bin);
     cmd.kill_on_drop(true)
         .arg("-y")
@@ -1015,7 +1055,11 @@ async fn run_ffmpeg_crf(
     copy_audio: bool,
     audio_kbps: u32,
 ) -> Result<(), String> {
-    let scale = format!("scale=-2:'min(ih,{max_height})'");
+    let scale = if max_height == 0 {
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string()
+    } else {
+        format!("scale=-2:'min(ih,{max_height})'")
+    };
     let mut cmd = Command::new(ffmpeg_bin);
     cmd.kill_on_drop(true)
         .arg("-y")
@@ -1202,12 +1246,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn browser_compatible_h264_detection() {
+        let h264_ok = MediaInfo {
+            has_video: true,
+            video_codec: Some("h264".to_string()),
+            pix_fmt: Some("yuv420p".to_string()),
+            has_audio: true,
+            audio_codec: Some("aac".to_string()),
+            ..Default::default()
+        };
+        assert!(is_browser_compatible_h264(&h264_ok));
+
+        let hevc = MediaInfo {
+            video_codec: Some("hevc".to_string()),
+            ..h264_ok.clone()
+        };
+        assert!(!is_browser_compatible_h264(&hevc));
+
+        let av1 = MediaInfo {
+            video_codec: Some("av1".to_string()),
+            ..h264_ok.clone()
+        };
+        assert!(!is_browser_compatible_h264(&av1));
+
+        let yuv444 = MediaInfo {
+            pix_fmt: Some("yuv444p".to_string()),
+            ..h264_ok
+        };
+        assert!(!is_browser_compatible_h264(&yuv444));
+    }
+
+    #[test]
     fn codecs_label_handles_audio_only_media() {
         let info = MediaInfo {
             duration_secs: 60.0,
             width: None,
             height: None,
             video_codec: None,
+            pix_fmt: None,
             audio_codec: Some("aac".to_string()),
             audio_bitrate_bps: Some(128_000),
             has_video: false,

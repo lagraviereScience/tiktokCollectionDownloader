@@ -12,7 +12,7 @@ x-logging: &default-logging
 
 services:
   exit-tiktok:
-    image: exit-tiktok:0.6.0
+    image: exit-tiktok:0.7.0
     container_name: exit-tiktok
     pull_policy: never
     restart: unless-stopped

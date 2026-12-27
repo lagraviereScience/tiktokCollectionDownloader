@@ -9,25 +9,25 @@ Mandatory stack implemented:
 - Offline viewer: Self-contained HTML/CSS/JS inside every ZIP (zero external network calls)
 - Downloading: `yt-dlp` 2026.12.12 with `curl_cffi` impersonation (`tiktok:collection` extractor)
 - Media processing: `ffmpeg` + `ffprobe` (5.1.9 in container)
-- Deployment: Multi-stage Docker image (`exit-tiktok:0.6.0`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `209`, existing Traefik (`https://tiktok.kouskous.stream`)
+- Deployment: Multi-stage Docker image (`exit-tiktok:0.7.0`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `209`, existing Traefik (`https://tiktok.kouskous.stream`)
 
 ## B. Current project status
-- Overall status: Deployed & live (`exit-tiktok:0.6.0` healthy)
-- Current phase: v0.6.0 complete comment archiving and offline comment browsing deployed and verified live
+- Overall status: Deployed & live (`exit-tiktok:0.7.0` healthy)
+- Current phase: v0.7.0 offline aspect-ratio fix & optional `Avoid H.265 (maximum compatibility)` mode deployed and verified live
 - Main frontend: Implemented, built cleanly, live verified
-- Backend: Implemented, 40/40 release unit tests passing, live recovery & real comment extraction verified
-- Offline application: Implemented with TikTok-inspired comments panel/drawer, collapsible replies, local search, XSS-safe rendering, verified zero external URLs
-- Docker deployment: Built locally (`exit-tiktok:0.6.0`, `cd00a4657390`, `715MB`), deployed via Portainer (stack `209`), container healthy with RTX 4060 Ti NVENC active
+- Backend: Implemented, 42/42 release unit tests passing, aspect-ratio & HEVC→H.264 FFmpeg verified across 5 formats
+- Offline application: Flex viewport aspect-ratio fix (zero cropping), non-overlapping metadata bar, fullscreen (`F`), audio-only card, explicit HEVC error guidance, verified zero external URLs
+- Docker deployment: Built locally (`exit-tiktok:0.7.0`, `43e56f4c6be1`, `715MB`), deployed via Portainer (stack `209`), container healthy with RTX 4060 Ti NVENC active
 
 ## C. Repository information
 - Repository location: `/home/mrjay/Desktop/apps/myrepo/tiktokCollectionDownloader`
 - Current branch: `main`
 - Remote: `origin` (`git@github.com:lagraviereScience/tiktokCollectionDownloader.git`)
 - Base commit: `d211a67` (`Initial commit`)
-- Previous local commits: `a045ac5` (`0.5.0`), `c4b96c9` (`0.4.0`), `0a3aaf0` (`0.3.1`), `659a095` (`0.3.0`), `11402b3` (`0.2.1`, latest on `origin/main`)
+- Previous local commits: `e72952b` (`0.6.0`), `a045ac5` (`0.5.0`), `c4b96c9` (`0.4.0`), `0a3aaf0` (`0.3.1`), `659a095` (`0.3.0`), `11402b3` (`0.2.1`, latest on `origin/main`)
 - Latest pushed commit on `origin/main`: `11402b3` (SSH push currently fails with `Permission denied (publickey)` in this environment; user must push from an SSH-authenticated shell)
 - Git identity: `JL <noneOfYa@business>` (preserved)
-- Working tree: Clean after committing v0.6.0 changes
+- Working tree: Clean after committing v0.7.0 changes
 
 ## D. Completed work
 - **Backend (`src/`)**:
@@ -68,16 +68,21 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 | Test area | Status | Details |
 |---|---|---|
 | Backend compilation | Passed | `cargo build --release` in Docker builder stage |
-| Backend unit tests | Passed | 40/40 passed via `cargo test --release` in Docker (`exit-tiktok:0.6.0`) |
+| Backend unit tests | Passed | 42/42 passed via `cargo test --release` in Docker (`exit-tiktok:0.7.0`) |
 | Frontend build | Passed | `npm run build` in `node:22-alpine` |
 | Encoding tests | Passed | Unit tests + live FFmpeg portrait test (`normal` & `aggressive`) |
 | Download integration | Partial | Live discovery of 14 Collections verified via API & `yt-dlp --flat-playlist`; full multi-video ZIP download job not yet executed end-to-end |
 | Offline app | Partial | Static audit confirmed zero external URLs; interactive browser `file://` walkthrough not yet run |
 | Security checks | Passed | SSRF blocked (`400`), short password rejected (`400`), 6-char simple password accepted (`201`), HTTP-only cookie verified, `cap_drop: ALL`, non-root user `1000:1000` |
-| Docker build | Passed | `exit-tiktok:0.6.0` (`cd00a4657390`, `715MB`) |
+| Docker build | Passed | `exit-tiktok:0.7.0` (`43e56f4c6be1`, `715MB`) |
 | Portainer deployment | Passed | Stack `209` (`exit-tiktok`), container `Up (healthy)`, `/api/health` returns `{"database":true,"service":"exit-tiktok","status":"ok"}` |
 
 ## J. Known bugs and blockers
+- **0.7.0 shipped (2026-12-27)**:
+  - **Aspect-ratio root cause & fix (`offline-viewer/`)**: FFprobe on real archived videos (`1080×1920`, `720×1280`, `576×1024`) confirmed clean `SAR 1:1`, `DAR 9:16`, zero rotation bugs. Cropping came from `.player-stage` using `display: grid` without `minmax(0, 1fr)` (letting the implicit grid row expand past viewport height and clip inside `overflow: hidden`) plus `.player-meta` overlapping the lower video edge. Replaced with flex `.player-viewport` (`min-width: 0; min-height: 0;`) + `.video-el` (`width: 100%; height: 100%; object-fit: contain;`), moved `.player-meta-bar` below the viewport, added fullscreen toggle (`F`), `loadedmetadata` orientation/dimension detection, audio-only card for `none/aac`, and explicit H.265/HEVC error guidance on `MediaError`.
+  - **H.265 research & real archive finding**: 34/44 videos (`77%`) in archive `bab1ea69-e8f2-4956-acde-3297ea946f70` were `hevc/aac` because `yt-dlp` reports TikTok H.264 as `vcodec=h264` (missed by `vcodec^=avc`) and portrait `576×1024`/`720×1280` videos exceed `height<=720`. Bundled WASM HEVC decoders (`ffmpeg.wasm`: 25–35 MB, OOM risk, requires `COOP`/`COEP` `SharedArrayBuffer` unavailable on `file://`; `libde265` WASM: video-only, single-threaded A/V sync risk + patent caveats) are not sufficiently reliable on `file://index.html`.
+  - **Implemented `Avoid H.265 (maximum compatibility)` (Option B, default `false`)**: persisted per job (`jobs.avoid_h265`), `yt-dlp` selector matches both `[vcodec^=h264]` and `[vcodec^=avc]` ahead of non-H.264 formats, `is_browser_compatible_h264()` skips transcoding when already `h264`/`yuv420p` + `aac`/`mp3`, and transcodes HEVC/non-H.264 to H.264 `yuv420p` AAC MP4 `+faststart` at full original resolution (`scale=trunc(iw/2)*2:trunc(ih/2)*2`) with `ffprobe` verification and full `max_video_size_bytes` enforcement. Verified across all 5 formats (`1080×1920`, `720×1280`, `1080×1080`, `1920×1080`, `1280×720`).
+  - **Existing production data preserved**: archive `bab1ea69-e8f2-4956-acde-3297ea946f70` (`44/44` videos, `23,145` text comments, `archive_ready: 1`) untouched.
 - **0.6.0 shipped (2026-12-27)**:
   - **Research & provider decision**: Official TikTok Research API requires academic approval & caps at 1,000 comments/video; Business API v1.3 only accesses owned creator videos; `yt-dlp` lacks TikTok comments (#4012/#5037); Playwright-based wrappers add heavy complexity. Probed public web endpoints (`/api/comment/list/` and `/api/comment/list/reply/`) and verified plain unauthenticated HTTP returns `200 OK` with `status_code: 0`, nested `reply_id`/`reply_to_reply_id`, pagination, likes, timestamps, and pin flags (zero cookies/login/Chromium).
   - **Modular backend (`src/comments/`)**: `mod.rs` (`CommentProvider` trait), `models.rs`, `filtering.rs` (text-only retention, media-only omitted), `normalization.rs` (dedup, UTC RFC3339, nested replies, orphan promotion), `pagination.rs` (repeated-cursor guards, int/bool `has_more`, configurable page caps `COMMENT_MAX_ROOT_PAGES=500`, `COMMENT_MAX_REPLY_PAGES=100`), `scheduler.rs` (bounded global `CommentScheduler`, default `4`, clamped `1..=8`, HTTP 429 cooldown), `public_web.rs`, `storage.rs` (atomic `.part` → rename under `users/<uid>/jobs/<jid>/comments/<vid>.json`), and `service.rs` (strict failure isolation).
@@ -111,7 +116,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 
 ## K. Deployment status
 - Dockerfile: Exists (`Dockerfile`)
-- Local image: Built (`exit-tiktok:0.6.0`, `cd00a4657390`, `715MB`)
+- Local image: Built (`exit-tiktok:0.7.0`, `43e56f4c6be1`, `715MB`)
 - Compose file: Exists (`docker-compose.yml`, `pull_policy: never`, no `build:` directive)
 - Portainer stack: Created (`209`, name `exit-tiktok`, endpoint `6`)
 - Traefik: Configured via labels on existing `traefik_public` network (Traefik stack `7` modified 2026-12-23: ACME challenge type only)
@@ -139,7 +144,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 
 ## O. Handoff metadata
 - Date: 2026-12-27
-- Reason: v0.6.0 complete comment archiving and offline comment browsing implemented, verified (`40/40` unit tests + live recovery & real TikTok comment extraction on job `e94d54e0-cc65-412a-bd81-38c32c4a2ff2`), deployed via Portainer stack `209`, and committed locally
+- Reason: v0.7.0 offline player aspect-ratio fix & optional `Avoid H.265 (maximum compatibility)` mode completed, verified (`42/42` tests + 5-format HEVC→H.264 FFprobe checks), deployed via Portainer stack `209`, and committed locally
 - Credit status: Numerical credit balance not exposed by environment
 - Branch: `main`
 - Working tree: Clean after final commit (unpushed commits ahead of `origin/main` due to missing SSH key in this environment)

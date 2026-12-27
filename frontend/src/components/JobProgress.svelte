@@ -131,6 +131,9 @@
           </div>
           <p class="muted sub">
             Started {formatDate(detail.created_at)} · {encodingLabel(detail.encoding_mode)}
+            {#if detail.avoid_h265}
+              · H.264 compat
+            {/if}
             {#if detail.max_video_size_bytes}
               · max {formatBytes(detail.max_video_size_bytes)}/video
             {/if}

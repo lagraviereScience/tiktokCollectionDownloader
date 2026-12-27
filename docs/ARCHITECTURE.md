@@ -50,6 +50,11 @@ On container startup, `recover_interrupted_jobs()` resets any job in `discoverin
 - Videos interrupted mid-`downloading` revert to `pending`.
 - Completed videos remain `completed` so work is never duplicated.
 
+## Offline Player Aspect Ratio & H.265 Handling (v0.7.0)
+- **Root cause of portrait cropping**: real TikTok MP4 files (`1080×1920`, `720×1280`, `576×1024`) were clean (`SAR 1:1`, `DAR 9:16`, no rotation bugs). The offline viewer's `.player-stage` used `display: grid; place-items: center; overflow: hidden;` without `minmax(0, 1fr)`, allowing the implicit grid row to expand to the video's intrinsic height and clip the bottom; `.player-meta` also overlaid the lower edge of portrait videos.
+- **Fix (`offline-viewer/`)**: replaced with a flex viewport (`.player-viewport`, `flex: 1; min-width: 0; min-height: 0;`) containing `.video-el` (`width: 100%; height: 100%; object-fit: contain; object-position: center center;`), moved `.player-meta-bar` below the viewport so nothing overlaps captions, added fullscreen toggle (`F`), orientation/dimension detection on `loadedmetadata`, audio-only card for `none/aac` items, and explicit H.265/HEVC playback error guidance on `MediaError`.
+- **Backend compatibility mode**: optional per-job `avoid_h265` (`false` by default) prefers non-watermarked `[vcodec^=h264]`/`[vcodec^=avc]` via `yt-dlp`, skips re-encoding when already H.264 `yuv420p`, and transcodes HEVC/non-H.264 at full original resolution (`scale=trunc(iw/2)*2:trunc(ih/2)*2`) with `ffprobe` verification.
+
 ## Comment Archiving Architecture (v0.6.0)
 - **Research & provider selection**:
   - Official **TikTok Research API** (`/v2/research/video/comment/list/`) requires academic/non-profit research approval (`research.data.basic`) and caps queries at the top 1,000 comments per video (`cursor + max_count <= 1000`); ineligible for a general self-hosted personal archiver.

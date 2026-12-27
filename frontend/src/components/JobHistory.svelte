@@ -66,6 +66,9 @@
               {:else}
                 · no comments
               {/if}
+              {#if job.avoid_h265}
+                · H.264 compat
+              {/if}
               {#if job.failed_videos > 0}
                 · {job.failed_videos} failed
               {/if}

@@ -14,6 +14,7 @@
   let encodingMode = $state<EncodingMode>('preserve_source');
   let maxSizeInput = $state('');
   let includeComments = $state(true);
+  let avoidH265 = $state(false);
   let submitError = $state('');
   let submitting = $state(false);
 
@@ -113,7 +114,8 @@
         })),
         encoding_mode: encodingMode,
         max_video_size_mb: maxMb,
-        include_comments: includeComments
+        include_comments: includeComments,
+        avoid_h265: avoidH265
       });
       onJobCreated(job);
     } catch (err) {
@@ -288,6 +290,22 @@
         </div>
 
         <div class="size-limit-box">
+          <label class="comments-option" for="avoidH265Toggle">
+            <input
+              id="avoidH265Toggle"
+              type="checkbox"
+              bind:checked={avoidH265}
+            />
+            <span class="comments-option-text">
+              <strong>Avoid H.265 (maximum compatibility)</strong>
+              <span class="hint">
+                Prefer broadly compatible video formats and convert H.265 videos to H.264 when necessary, so your offline archive can play on more browsers and devices. Can increase processing time and output file size.
+              </span>
+            </span>
+          </label>
+        </div>
+
+        <div class="size-limit-box">
           <label class="comments-option" for="includeCommentsToggle">
             <input
               id="includeCommentsToggle"
@@ -309,7 +327,7 @@
           <div>
             <h2>Ready to download</h2>
             <p class="muted tabular">
-              @{discovery.username} · {selectedCollections.length} Collection{selectedCollections.length === 1 ? '' : 's'} · ~{totalSelectedVideos} videos · {encodingLabel(encodingMode)}{includeComments ? ' · with text comments' : ' · no comments'}{maxSizeInput.trim() ? ` · max ${maxSizeInput.trim()} MB/video` : ''}
+              @{discovery.username} · {selectedCollections.length} Collection{selectedCollections.length === 1 ? '' : 's'} · ~{totalSelectedVideos} videos · {encodingLabel(encodingMode)}{avoidH265 ? ' · Avoid H.265' : ''}{includeComments ? ' · with text comments' : ' · no comments'}{maxSizeInput.trim() ? ` · max ${maxSizeInput.trim()} MB/video` : ''}
             </p>
           </div>
           <button
