@@ -1,16 +1,24 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use chrono::Utc;
 use sqlx::SqlitePool;
 use tokio::sync::{broadcast, Mutex, Notify, Semaphore};
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 
 use crate::archives::zip_builder::{
     build_archive_zip, ArchiveManifest, ManifestCollection, ManifestVideo, VideoToPack,
 };
 use crate::config::AppConfig;
-use crate::downloads::ytdlp::{download_single_video, enumerate_collection_videos};
-use crate::encoding::ffmpeg::{process_video, EncodingMode};
+use crate::downloads::scheduler::{DownloadMetricsSnapshot, DownloadScheduler};
+use crate::downloads::ytdlp::{
+    download_single_video, enumerate_collection_videos, extract_origin_host, DownloadError,
+};
+use crate::encoding::ffmpeg::{process_video, EncodingMode, GpuCapabilities};
+use crate::encoding::scheduler::{CompressionMetricsSnapshot, CompressionScheduler};
 use crate::storage::{sanitize_path_component, Storage};
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -25,6 +33,13 @@ pub struct JobEvent {
     pub failed_videos: i64,
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PipelineMetricsSnapshot {
+    pub active_jobs: usize,
+    pub downloads: DownloadMetricsSnapshot,
+    pub compression: CompressionMetricsSnapshot,
+}
+
 #[derive(Clone)]
 pub struct WorkerHandle {
     pool: SqlitePool,
@@ -32,22 +47,65 @@ pub struct WorkerHandle {
     storage: Storage,
     notify: Arc<Notify>,
     events_tx: broadcast::Sender<JobEvent>,
-    ffmpeg_sem: Arc<Semaphore>,
-    cancelled: Arc<Mutex<HashSet<String>>>,
+    download_scheduler: DownloadScheduler,
+    compression_scheduler: CompressionScheduler,
+    cancel_tokens: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    active_jobs: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[derive(Debug, Clone)]
+struct VideoWorkItem {
+    row_id: String,
+    video_id: String,
+    source_url: String,
+    title: String,
+    col_name: String,
+    folder_name: String,
+    pos: i64,
+    status: String,
+    raw_path: Option<String>,
 }
 
 impl WorkerHandle {
-    pub fn new(pool: SqlitePool, config: Arc<AppConfig>, storage: Storage) -> Self {
-        let (events_tx, _) = broadcast::channel(256);
-        let ffmpeg_sem = Arc::new(Semaphore::new(config.max_concurrent_ffmpeg));
+    pub fn new(
+        pool: SqlitePool,
+        config: Arc<AppConfig>,
+        storage: Storage,
+        gpu: GpuCapabilities,
+    ) -> Self {
+        let (events_tx, _) = broadcast::channel(512);
+        let download_scheduler = DownloadScheduler::new(
+            config.max_concurrent_downloads,
+            config.max_concurrent_downloads_per_origin,
+            config.download_start_interval_ms,
+            config.download_retry_backoff_base_secs,
+            config.download_retry_backoff_max_secs,
+            config.download_max_retries,
+        );
+        let compression_scheduler =
+            CompressionScheduler::new(config.max_concurrent_compression, gpu);
+
+        tracing::info!(
+            max_concurrent_jobs = config.max_concurrent_jobs,
+            max_concurrent_downloads = config.max_concurrent_downloads,
+            max_downloads_per_origin = config.max_concurrent_downloads_per_origin,
+            max_concurrent_compression = compression_scheduler.max_global(),
+            gpu_nvenc_enabled = compression_scheduler.gpu_enabled(),
+            download_start_interval_ms = config.download_start_interval_ms,
+            ytdlp_concurrent_fragments = config.ytdlp_concurrent_fragments,
+            "initialized global download and compression schedulers"
+        );
+
         Self {
             pool,
             config,
             storage,
             notify: Arc::new(Notify::new()),
             events_tx,
-            ffmpeg_sem,
-            cancelled: Arc::new(Mutex::new(HashSet::new())),
+            download_scheduler,
+            compression_scheduler,
+            cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
+            active_jobs: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 
@@ -59,18 +117,35 @@ impl WorkerHandle {
         self.notify.notify_waiters();
     }
 
-    pub async fn request_cancel(&self, job_id: &str) {
-        self.cancelled.lock().await.insert(job_id.to_string());
-    }
-
-    async fn wait_cancel_requested(&self, job_id: &str) {
-        while !self.cancelled.lock().await.contains(job_id) {
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    pub async fn pipeline_metrics(&self) -> PipelineMetricsSnapshot {
+        PipelineMetricsSnapshot {
+            active_jobs: self.active_jobs.load(std::sync::atomic::Ordering::Relaxed),
+            downloads: self.download_scheduler.snapshot().await,
+            compression: self.compression_scheduler.snapshot().await,
         }
     }
 
-    async fn is_cancelled(&self, job_id: &str) -> bool {
-        if self.cancelled.lock().await.contains(job_id) {
+    pub async fn request_cancel(&self, job_id: &str) {
+        if let Some(tok) = self.cancel_tokens.lock().await.get(job_id) {
+            tok.cancel();
+        }
+    }
+
+    async fn register_cancel_token(&self, job_id: &str) -> CancellationToken {
+        let tok = CancellationToken::new();
+        self.cancel_tokens
+            .lock()
+            .await
+            .insert(job_id.to_string(), tok.clone());
+        tok
+    }
+
+    async fn unregister_cancel_token(&self, job_id: &str) {
+        self.cancel_tokens.lock().await.remove(job_id);
+    }
+
+    async fn is_cancelled(&self, job_id: &str, tok: &CancellationToken) -> bool {
+        if tok.is_cancelled() {
             return true;
         }
         let status: Option<(String,)> = sqlx::query_as("SELECT status FROM jobs WHERE id = ?")
@@ -79,11 +154,17 @@ impl WorkerHandle {
             .await
             .ok()
             .flatten();
-        matches!(status.as_ref().map(|(s,)| s.as_str()), Some("cancelled"))
+        if matches!(status.as_ref().map(|(s,)| s.as_str()), Some("cancelled")) {
+            tok.cancel();
+            true
+        } else {
+            false
+        }
     }
 
     /// Re-queue any jobs left mid-flight when the container restarted.
-    /// Completed videos remain marked `completed` in SQLite and are NOT re-downloaded.
+    /// Completed videos remain `completed`. Videos with `status = 'downloaded'` and a valid
+    /// `raw_path` on disk resume straight at compression without re-downloading!
     pub async fn recover_interrupted_jobs(&self) {
         let now = Utc::now().to_rfc3339();
         let res = sqlx::query(
@@ -105,13 +186,34 @@ impl WorkerHandle {
             }
         }
 
-        // Also reset any in-progress videos back to pending so they retry cleanly
+        // Videos interrupted while encoding that still have their raw_path on disk
+        // revert to 'downloaded' so they skip re-downloading.
+        let enc_rows: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT id, raw_path FROM job_videos WHERE status = 'encoding'",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+
+        for (vid_id, raw_opt) in enc_rows {
+            let has_raw = raw_opt
+                .as_deref()
+                .map(|p| std::path::Path::new(p).exists())
+                .unwrap_or(false);
+            let next_status = if has_raw { "downloaded" } else { "pending" };
+            let _ = sqlx::query(
+                "UPDATE job_videos SET status = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(next_status)
+            .bind(&now)
+            .bind(&vid_id)
+            .execute(&self.pool)
+            .await;
+        }
+
+        // Videos interrupted mid-download revert to pending
         let _ = sqlx::query(
-            r#"
-            UPDATE job_videos
-            SET status = 'pending', updated_at = ?
-            WHERE status IN ('downloading', 'encoding')
-            "#,
+            "UPDATE job_videos SET status = 'pending', updated_at = ? WHERE status = 'downloading'",
         )
         .bind(&now)
         .execute(&self.pool)
@@ -127,13 +229,21 @@ impl WorkerHandle {
                         let permit = sem.clone().acquire_owned().await.unwrap();
                         let worker = self.clone();
                         tokio::spawn(async move {
-                            // Dropping run_job kills its running ffmpeg / yt-dlp (kill_on_drop).
+                            worker
+                                .active_jobs
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let cancel = worker.register_cancel_token(&job_id).await;
+                            // Dropping run_job kills every active yt-dlp and ffmpeg task (kill_on_drop).
                             tokio::select! {
-                                _ = worker.run_job(&job_id) => {}
-                                _ = worker.wait_cancel_requested(&job_id) => {
+                                _ = worker.run_job(&job_id, cancel.clone()) => {}
+                                _ = cancel.cancelled() => {
                                     worker.finish_cancelled(&job_id).await;
                                 }
                             }
+                            worker.unregister_cancel_token(&job_id).await;
+                            worker
+                                .active_jobs
+                                .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                             drop(permit);
                             worker.wake();
                         });
@@ -283,7 +393,7 @@ impl WorkerHandle {
         counts
     }
 
-    async fn run_job(&self, job_id: &str) {
+    async fn run_job(&self, job_id: &str, cancel: CancellationToken) {
         let job_row: Option<(String, String, String, String, Option<i64>)> = sqlx::query_as(
             "SELECT user_id, profile_url, profile_username, encoding_mode, max_video_size_bytes FROM jobs WHERE id = ?",
         )
@@ -324,7 +434,7 @@ impl WorkerHandle {
 
         let mut discovery_errors = Vec::new();
         for (jc_id, _cid, name, _folder, col_url, _is_fav, _pos, col_status) in &collections {
-            if self.is_cancelled(job_id).await {
+            if self.is_cancelled(job_id, &cancel).await {
                 self.finish_cancelled(job_id).await;
                 return;
             }
@@ -400,7 +510,10 @@ impl WorkerHandle {
             return;
         }
 
-        // Phase 2: Download & encode pending videos
+        // Phase 2: Decoupled parallel Download -> Compression pipeline.
+        // Every video is submitted into the globally shared DownloadScheduler (max <= 20)
+        // and as soon as each finishes downloading it enters the globally shared
+        // CompressionScheduler (HARD max <= 8 combined GPU+CPU).
         let downloads_dir = match self.storage.job_downloads_dir(&user_id, job_id) {
             Ok(p) => p,
             Err(e) => {
@@ -416,160 +529,85 @@ impl WorkerHandle {
             }
         };
 
-        let pending: Vec<(String, String, String, String, String, String, i64)> = sqlx::query_as(
-            r#"
-            SELECT v.id, v.video_id, v.source_url, v.title, c.name, c.folder_name, v.position
-            FROM job_videos v
-            JOIN job_collections c ON c.id = v.job_collection_id
-            WHERE v.job_id = ? AND v.status = 'pending'
-            ORDER BY c.position ASC, v.position ASC
-            "#,
-        )
-        .bind(job_id)
-        .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
-
-        for (vrow_id, video_id, source_url, title, col_name, folder_name, pos) in pending {
-            if self.is_cancelled(job_id).await {
-                self.finish_cancelled(job_id).await;
-                return;
-            }
-
-            let now = Utc::now().to_rfc3339();
-            let _ = sqlx::query(
-                "UPDATE job_videos SET status = 'downloading', attempts = attempts + 1, updated_at = ? WHERE id = ?",
+        let work_rows: Vec<(String, String, String, String, String, String, i64, String, Option<String>)> =
+            sqlx::query_as(
+                r#"
+                SELECT v.id, v.video_id, v.source_url, v.title, c.name, c.folder_name,
+                       v.position, v.status, v.raw_path
+                FROM job_videos v
+                JOIN job_collections c ON c.id = v.job_collection_id
+                WHERE v.job_id = ? AND v.status IN ('pending', 'downloaded')
+                ORDER BY c.position ASC, v.position ASC
+                "#,
             )
-            .bind(&now)
-            .bind(&vrow_id)
-            .execute(&self.pool)
-            .await;
+            .bind(job_id)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap_or_default();
 
+        if !work_rows.is_empty() {
             self.update_job_status(
                 job_id,
                 "downloading",
-                &format!("Downloading from '{col_name}'..."),
-                Some(&col_name),
-                Some(&title),
+                &format!(
+                    "Processing {} video(s) across parallel download & compression pipeline...",
+                    work_rows.len()
+                ),
+                None,
+                None,
             )
             .await;
 
-            let raw_path = match download_single_video(
-                &self.config.ytdlp_bin,
-                &source_url,
-                &downloads_dir,
-                &video_id,
-            )
-            .await
-            {
-                Ok(p) => p,
-                Err(e) => {
-                    self.mark_video_failed(&vrow_id, &e).await;
-                    self.refresh_counts(job_id).await;
-                    continue;
-                }
-            };
+            let mut pipeline_tasks: JoinSet<()> = JoinSet::new();
+            for (row_id, video_id, source_url, title, col_name, folder_name, pos, status, raw_path) in work_rows {
+                let item = VideoWorkItem {
+                    row_id,
+                    video_id,
+                    source_url,
+                    title,
+                    col_name,
+                    folder_name,
+                    pos,
+                    status,
+                    raw_path,
+                };
+                let worker = self.clone();
+                let jid = job_id.to_string();
+                let uid = user_id.clone();
+                let dl_dir = downloads_dir.clone();
+                let proc_dir = processed_dir.clone();
+                let tok = cancel.clone();
 
-            if self.is_cancelled(job_id).await {
-                let _ = tokio::fs::remove_file(&raw_path).await;
-                self.finish_cancelled(job_id).await;
-                return;
+                pipeline_tasks.spawn(async move {
+                    worker
+                        .process_single_video_pipeline(
+                            &jid,
+                            &uid,
+                            item,
+                            &dl_dir,
+                            &proc_dir,
+                            encoding_mode,
+                            max_size_bytes,
+                            tok,
+                        )
+                        .await;
+                });
             }
 
-            let safe_title = sanitize_path_component(&title, &video_id, 48);
-            let output_filename = format!("video-{pos:03}-{safe_title}.mp4");
-            let col_proc_dir = processed_dir.join(&folder_name);
-            let out_path = col_proc_dir.join(&output_filename);
-            let relative_path = format!("collections/{folder_name}/{output_filename}");
-            let passlog_prefix = downloads_dir.join(format!("passlog-{vrow_id}"));
-
-            let _ = sqlx::query("UPDATE job_videos SET status = 'encoding', updated_at = ? WHERE id = ?")
-                .bind(Utc::now().to_rfc3339())
-                .bind(&vrow_id)
-                .execute(&self.pool)
-                .await;
-
-            self.update_job_status(
-                job_id,
-                "encoding",
-                &format!("Processing video from '{col_name}' ({})...", encoding_mode.as_str()),
-                Some(&col_name),
-                Some(&title),
-            )
-            .await;
-
-            let _ff_permit = self.ffmpeg_sem.clone().acquire_owned().await.unwrap();
-            let enc_res = process_video(
-                &self.config.ffmpeg_bin,
-                &self.config.ffprobe_bin,
-                &raw_path,
-                &out_path,
-                encoding_mode,
-                max_size_bytes,
-                &passlog_prefix,
-            )
-            .await;
-            drop(_ff_permit);
-
-            // Clean up raw downloaded source once processed (saves disk space)
-            let _ = tokio::fs::remove_file(&raw_path).await;
-
-            match enc_res {
-                Ok(info) => {
-                    let warnings_json = if info.warnings.is_empty() {
-                        None
-                    } else {
-                        serde_json::to_string(&info.warnings).ok()
-                    };
-                    let _ = sqlx::query(
-                        r#"
-                        UPDATE job_videos
-                        SET status = 'completed',
-                            output_filename = ?,
-                            relative_path = ?,
-                            original_size_bytes = ?,
-                            final_size_bytes = ?,
-                            original_resolution = ?,
-                            final_resolution = ?,
-                            original_codecs = ?,
-                            final_codecs = ?,
-                            duration_secs = ?,
-                            applied_encoding_mode = ?,
-                            size_limit_enforced = ?,
-                            audio_transcoded = ?,
-                            warnings = ?,
-                            error_message = NULL,
-                            updated_at = ?
-                        WHERE id = ?
-                        "#,
-                    )
-                    .bind(&output_filename)
-                    .bind(&relative_path)
-                    .bind(info.original_size_bytes as i64)
-                    .bind(info.final_size_bytes as i64)
-                    .bind(&info.original_resolution)
-                    .bind(&info.final_resolution)
-                    .bind(&info.original_codecs)
-                    .bind(&info.final_codecs)
-                    .bind(info.duration_secs)
-                    .bind(&info.applied_encoding_mode)
-                    .bind(if info.size_limit_enforced { 1 } else { 0 })
-                    .bind(if info.audio_transcoded { 1 } else { 0 })
-                    .bind(warnings_json)
-                    .bind(Utc::now().to_rfc3339())
-                    .bind(&vrow_id)
-                    .execute(&self.pool)
-                    .await;
-                }
-                Err(e) => {
-                    self.mark_video_failed(&vrow_id, &e).await;
+            // Wait for every video in this job to settle or cancel
+            while pipeline_tasks.join_next().await.is_some() {
+                if self.is_cancelled(job_id, &cancel).await {
+                    pipeline_tasks.abort_all();
+                    // Wait for aborted tasks to unwind & kill child processes before continuing
+                    while pipeline_tasks.join_next().await.is_some() {}
+                    self.finish_cancelled(job_id).await;
+                    return;
                 }
             }
-            self.refresh_counts(job_id).await;
         }
 
         // Phase 3: Build manifest & stream ZIP archive
-        if self.is_cancelled(job_id).await {
+        if self.is_cancelled(job_id, &cancel).await {
             self.finish_cancelled(job_id).await;
             return;
         }
@@ -768,13 +806,291 @@ impl WorkerHandle {
                 .execute(&self.pool)
                 .await;
 
-                self.cancelled.lock().await.remove(job_id);
                 self.emit(job_id).await;
             }
             Err(e) => {
                 self.fail_job(job_id, &format!("ZIP packaging failed: {e}")).await;
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn process_single_video_pipeline(
+        &self,
+        job_id: &str,
+        user_id: &str,
+        item: VideoWorkItem,
+        downloads_dir: &PathBuf,
+        processed_dir: &PathBuf,
+        encoding_mode: EncodingMode,
+        max_size_bytes: Option<u64>,
+        cancel: CancellationToken,
+    ) {
+        if cancel.is_cancelled() {
+            return;
+        }
+
+        // Stage 1: Download (skip if already downloaded & file still exists from crash recovery)
+        let raw_path = if item.status == "downloaded" {
+            match item.raw_path.as_deref().map(PathBuf::from) {
+                Some(p) if p.exists() => p,
+                _ => match self.download_with_retries(job_id, user_id, &item, downloads_dir, &cancel).await {
+                    Some(p) => p,
+                    None => return,
+                },
+            }
+        } else {
+            match self.download_with_retries(job_id, user_id, &item, downloads_dir, &cancel).await {
+                Some(p) => p,
+                None => return,
+            }
+        };
+
+        if cancel.is_cancelled() {
+            let _ = tokio::fs::remove_file(&raw_path).await;
+            return;
+        }
+
+        // Stage 2: Persist downloaded state & wait fairly for one of the global <= 8 compression slots
+        let _ = sqlx::query(
+            "UPDATE job_videos SET status = 'downloaded', raw_path = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(raw_path.to_string_lossy().to_string())
+        .bind(Utc::now().to_rfc3339())
+        .bind(&item.row_id)
+        .execute(&self.pool)
+        .await;
+        self.emit(job_id).await;
+
+        let Some(comp_permit) = self.compression_scheduler.acquire(user_id, &cancel).await else {
+            return;
+        };
+
+        if cancel.is_cancelled() {
+            drop(comp_permit);
+            return;
+        }
+
+        let safe_title = sanitize_path_component(&item.title, &item.video_id, 48);
+        let output_filename = format!("video-{:03}-{safe_title}.mp4", item.pos);
+        let col_proc_dir = processed_dir.join(&item.folder_name);
+        let out_path = col_proc_dir.join(&output_filename);
+        let relative_path = format!("collections/{}/{output_filename}", item.folder_name);
+        let passlog_prefix = downloads_dir.join(format!("passlog-{}", item.row_id));
+
+        let _ = sqlx::query(
+            "UPDATE job_videos SET status = 'encoding', updated_at = ? WHERE id = ?",
+        )
+        .bind(Utc::now().to_rfc3339())
+        .bind(&item.row_id)
+        .execute(&self.pool)
+        .await;
+
+        self.update_job_status(
+            job_id,
+            "encoding",
+            &format!(
+                "Compressing video from '{}' ({})...",
+                item.col_name,
+                encoding_mode.as_str()
+            ),
+            Some(&item.col_name),
+            Some(&item.title),
+        )
+        .await;
+
+        let enc_start = Instant::now();
+        let enc_res = process_video(
+            &self.config.ffmpeg_bin,
+            &self.config.ffprobe_bin,
+            &raw_path,
+            &out_path,
+            encoding_mode,
+            max_size_bytes,
+            &passlog_prefix,
+            self.compression_scheduler.gpu_enabled(),
+        )
+        .await;
+        let enc_elapsed_ms = enc_start.elapsed().as_millis() as u64;
+
+        // Release compression slot ONLY AFTER FFmpeg has fully exited
+        drop(comp_permit);
+
+        // Clean up raw downloaded source once processed (saves disk space)
+        let _ = tokio::fs::remove_file(&raw_path).await;
+
+        match enc_res {
+            Ok(info) => {
+                self.compression_scheduler.record_success(
+                    &info.encoder_used,
+                    info.gpu_fallback,
+                    enc_elapsed_ms,
+                    info.original_size_bytes,
+                    info.final_size_bytes,
+                );
+                let warnings_json = if info.warnings.is_empty() {
+                    None
+                } else {
+                    serde_json::to_string(&info.warnings).ok()
+                };
+                let _ = sqlx::query(
+                    r#"
+                    UPDATE job_videos
+                    SET status = 'completed',
+                        raw_path = NULL,
+                        output_filename = ?,
+                        relative_path = ?,
+                        original_size_bytes = ?,
+                        final_size_bytes = ?,
+                        original_resolution = ?,
+                        final_resolution = ?,
+                        original_codecs = ?,
+                        final_codecs = ?,
+                        duration_secs = ?,
+                        applied_encoding_mode = ?,
+                        size_limit_enforced = ?,
+                        audio_transcoded = ?,
+                        encoder_used = ?,
+                        warnings = ?,
+                        error_message = NULL,
+                        updated_at = ?
+                    WHERE id = ?
+                    "#,
+                )
+                .bind(&output_filename)
+                .bind(&relative_path)
+                .bind(info.original_size_bytes as i64)
+                .bind(info.final_size_bytes as i64)
+                .bind(&info.original_resolution)
+                .bind(&info.final_resolution)
+                .bind(&info.original_codecs)
+                .bind(&info.final_codecs)
+                .bind(info.duration_secs)
+                .bind(&info.applied_encoding_mode)
+                .bind(if info.size_limit_enforced { 1 } else { 0 })
+                .bind(if info.audio_transcoded { 1 } else { 0 })
+                .bind(&info.encoder_used)
+                .bind(warnings_json)
+                .bind(Utc::now().to_rfc3339())
+                .bind(&item.row_id)
+                .execute(&self.pool)
+                .await;
+            }
+            Err(e) => {
+                self.compression_scheduler.record_failure();
+                self.mark_video_failed(&item.row_id, &e).await;
+            }
+        }
+        self.refresh_counts(job_id).await;
+        self.emit(job_id).await;
+    }
+
+    async fn download_with_retries(
+        &self,
+        job_id: &str,
+        user_id: &str,
+        item: &VideoWorkItem,
+        downloads_dir: &PathBuf,
+        cancel: &CancellationToken,
+    ) -> Option<PathBuf> {
+        let origin = extract_origin_host(&item.source_url);
+        let max_retries = self.download_scheduler.max_retries();
+        let mut last_err: Option<DownloadError> = None;
+
+        for attempt in 0..=max_retries {
+            if cancel.is_cancelled() {
+                return None;
+            }
+
+            let Some(dl_permit) = self
+                .download_scheduler
+                .acquire(user_id, &origin, cancel)
+                .await
+            else {
+                return None;
+            };
+
+            let _ = sqlx::query(
+                "UPDATE job_videos SET status = 'downloading', attempts = attempts + 1, updated_at = ? WHERE id = ?",
+            )
+            .bind(Utc::now().to_rfc3339())
+            .bind(&item.row_id)
+            .execute(&self.pool)
+            .await;
+
+            self.update_job_status(
+                job_id,
+                "downloading",
+                &format!("Downloading from '{}'...", item.col_name),
+                Some(&item.col_name),
+                Some(&item.title),
+            )
+            .await;
+
+            let started = Instant::now();
+            let res = tokio::select! {
+                r = download_single_video(
+                    &self.config.ytdlp_bin,
+                    &item.source_url,
+                    downloads_dir,
+                    &item.video_id,
+                    self.config.ytdlp_concurrent_fragments,
+                ) => r,
+                _ = cancel.cancelled() => {
+                    drop(dl_permit);
+                    return None;
+                }
+            };
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            drop(dl_permit);
+
+            match res {
+                Ok((path, bytes)) => {
+                    self.download_scheduler.record_success(bytes, elapsed_ms).await;
+                    return Some(path);
+                }
+                Err(err) => {
+                    self.download_scheduler.record_error(&err).await;
+                    let can_retry = err.is_retryable() && attempt < max_retries;
+                    last_err = Some(err.clone());
+                    if !can_retry {
+                        break;
+                    }
+                    self.download_scheduler.record_retry();
+                    let rate_limited =
+                        err.kind == crate::downloads::ytdlp::DownloadErrorKind::RateLimited;
+                    let backoff = self.download_scheduler.backoff_delay(attempt, rate_limited);
+                    tracing::warn!(
+                        job_id = %job_id,
+                        video_id = %item.video_id,
+                        attempt = attempt + 1,
+                        backoff_ms = backoff.as_millis() as u64,
+                        error = %err.message,
+                        "transient download error; backing off before retry"
+                    );
+                    let _ = sqlx::query(
+                        "UPDATE job_videos SET status = 'pending', updated_at = ? WHERE id = ?",
+                    )
+                    .bind(Utc::now().to_rfc3339())
+                    .bind(&item.row_id)
+                    .execute(&self.pool)
+                    .await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(backoff) => {}
+                        _ = cancel.cancelled() => return None,
+                    }
+                }
+            }
+        }
+
+        self.download_scheduler.record_permanent_failure();
+        let msg = last_err
+            .map(|e| e.message)
+            .unwrap_or_else(|| "Download failed".to_string());
+        self.mark_video_failed(&item.row_id, &msg).await;
+        self.refresh_counts(job_id).await;
+        self.emit(job_id).await;
+        None
     }
 
     async fn mark_video_failed(&self, vrow_id: &str, err: &str) {
@@ -816,7 +1132,6 @@ impl WorkerHandle {
         .bind(job_id)
         .execute(&self.pool)
         .await;
-        self.cancelled.lock().await.remove(job_id);
         self.emit(job_id).await;
     }
 
@@ -844,7 +1159,6 @@ impl WorkerHandle {
         .bind(job_id)
         .execute(&self.pool)
         .await;
-        self.cancelled.lock().await.remove(job_id);
         self.emit(job_id).await;
     }
 }
@@ -856,51 +1170,59 @@ mod tests {
     use std::time::Duration;
 
     fn process_alive(pid: &str) -> bool {
-        // A killed but unreaped process has an empty cmdline.
-        std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| !c.is_empty())
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        !stat.contains(") Z ")
     }
 
     #[tokio::test]
-    async fn cancelling_a_job_kills_its_running_subprocess() {
+    async fn cancelling_job_kills_running_subprocess() {
         let root = std::env::temp_dir().join(format!("exit-tiktok-cancel-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
         let storage = Storage::new(root.clone());
         storage.ensure_base_dirs().await.unwrap();
-        let pool = crate::database::init_db(&root.join("database").join("test.db"))
+        let pool = crate::database::init_db(&root.join("database/exit-tiktok.db"))
             .await
             .unwrap();
 
-        let pid_file = root.join("pid");
-        let fake_ytdlp = root.join("yt-dlp");
-        std::fs::write(
-            &fake_ytdlp,
-            format!("#!/bin/sh\necho $$ > {}\nexec sleep 60\n", pid_file.display()),
+        let now = Utc::now().to_rfc3339();
+        let job_id = "cancel-job-1".to_string();
+        sqlx::query("INSERT INTO users (id, login, password_hash, created_at) VALUES ('u1', 'u1', 'h', ?)")
+            .bind(&now)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO jobs (id, user_id, profile_url, profile_username, encoding_mode, status, created_at, updated_at) VALUES (?, 'u1', 'https://www.tiktok.com/@u', 'u', 'normal', 'queued', ?, ?)",
         )
+        .bind(&job_id)
+        .bind(&now)
+        .bind(&now)
+        .execute(&pool)
+        .await
         .unwrap();
+        sqlx::query(
+            "INSERT INTO job_collections (id, job_id, collection_id, name, folder_name, collection_url, position, status) VALUES ('c1', ?, '1', 'c', 'c', 'https://www.tiktok.com/@u/collection/c-1', 1, 'pending')",
+        )
+        .bind(&job_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let pid_file = root.join("ytdlp.pid");
+        let fake_ytdlp = root.join("fake-ytdlp.sh");
+        std::fs::write(&fake_ytdlp, format!("#!/bin/sh\necho $$ > {}\nexec sleep 60\n", pid_file.display())).unwrap();
         std::fs::set_permissions(&fake_ytdlp, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let user_id = uuid::Uuid::new_v4().to_string();
-        let job_id = uuid::Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO users (id, login, password_hash, created_at) VALUES (?, 'u', 'h', '')")
-            .bind(&user_id)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO jobs (id, user_id, profile_url, profile_username, encoding_mode, status, created_at, updated_at) VALUES (?, ?, '', 'u', 'normal', 'queued', '', '')")
-            .bind(&job_id)
-            .bind(&user_id)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO job_collections (id, job_id, collection_id, name, folder_name, collection_url, position) VALUES ('c', ?, '123', 'n', 'n', 'https://www.tiktok.com/@u/collection/n-7123456789012345678', 1)")
-            .bind(&job_id)
-            .execute(&pool)
-            .await
-            .unwrap();
-
         let mut config = AppConfig::from_env();
+        config.data_dir = root.clone();
         config.ytdlp_bin = fake_ytdlp.to_string_lossy().into_owned();
-        let worker = WorkerHandle::new(pool.clone(), Arc::new(config), storage);
+        let worker = WorkerHandle::new(
+            pool.clone(),
+            Arc::new(config),
+            storage,
+            GpuCapabilities::cpu_only("test"),
+        );
         worker.clone().spawn_loop();
 
         let mut pid = String::new();

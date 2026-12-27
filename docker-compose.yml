@@ -12,10 +12,11 @@ x-logging: &default-logging
 
 services:
   exit-tiktok:
-    image: exit-tiktok:0.2.1
+    image: exit-tiktok:0.3.0
     container_name: exit-tiktok
     pull_policy: never
     restart: unless-stopped
+    runtime: nvidia
     user: "1000:1000"
     security_opt:
       - no-new-privileges:true
@@ -28,8 +29,18 @@ services:
       OFFLINE_VIEWER_DIR: "/app/offline-viewer"
       COOKIE_SECURE: "true"
       PUBLIC_ORIGIN: "https://tiktok.kouskous.stream"
-      MAX_CONCURRENT_JOBS: "2"
-      MAX_CONCURRENT_FFMPEG: "2"
+      NVIDIA_VISIBLE_DEVICES: "all"
+      NVIDIA_DRIVER_CAPABILITIES: "compute,video,utility"
+      MAX_CONCURRENT_JOBS: "4"
+      MAX_CONCURRENT_DOWNLOADS: "6"
+      MAX_CONCURRENT_DOWNLOADS_PER_ORIGIN: "4"
+      MAX_CONCURRENT_COMPRESSION: "8"
+      DOWNLOAD_START_INTERVAL_MS: "250"
+      DOWNLOAD_RETRY_BACKOFF_BASE_SECONDS: "2"
+      DOWNLOAD_RETRY_BACKOFF_MAX_SECONDS: "60"
+      DOWNLOAD_MAX_RETRIES: "3"
+      YTDLP_CONCURRENT_FRAGMENTS: "1"
+      ENABLE_GPU_ENCODING: "true"
       SESSION_TTL_DAYS: "30"
       RETENTION_CLEANUP_INTERVAL_SECS: "600"
       RUST_LOG: "exit_tiktok=info,tower_http=info"
@@ -37,8 +48,8 @@ services:
       - /home/mrjay/Desktop/apps/tiktokCollectionDownloader:/data
     networks:
       - traefik_public
-    mem_limit: 2g
-    cpus: 2.0
+    mem_limit: 4g
+    cpus: 8.0
     stop_grace_period: 30s
     logging: *default-logging
     healthcheck:

@@ -9,7 +9,7 @@ Mandatory stack implemented:
 - Offline viewer: Self-contained HTML/CSS/JS inside every ZIP (zero external network calls)
 - Downloading: `yt-dlp` 2026.12.12 with `curl_cffi` impersonation (`tiktok:collection` extractor)
 - Media processing: `ffmpeg` + `ffprobe` (5.1.9 in container)
-- Deployment: Multi-stage Docker image (`exit-tiktok:0.2.1`), Docker Compose (`pull_policy: never`), Portainer stack `209`, existing Traefik (`https://tiktok.kouskous.stream`)
+- Deployment: Multi-stage Docker image (`exit-tiktok:0.3.0`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `209`, existing Traefik (`https://tiktok.kouskous.stream`)
 
 ## B. Current project status
 - Overall status: Deployed & live (functional MVP+ complete; see Section J for remaining verification items)
@@ -17,7 +17,7 @@ Mandatory stack implemented:
 - Main frontend: Implemented & built cleanly
 - Backend: Implemented, 12/12 unit tests passing, live E2E smoke tests passing
 - Offline application: Implemented & verified zero external URLs
-- Docker deployment: Built locally (`exit-tiktok:0.2.1`), deployed via Portainer (stack `209`), container healthy
+- Docker deployment: Built locally (`exit-tiktok:0.3.0`), deployed via Portainer (stack `209`), container healthy with RTX 4060 Ti NVENC active
 
 ## C. Repository information
 - Repository location: `/home/mrjay/Desktop/apps/myrepo/tiktokCollectionDownloader`
@@ -78,7 +78,9 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 | Portainer deployment | Passed | Stack `209` (`exit-tiktok`), container `Up (healthy)`, `/api/health` returns `{"database":true,"service":"exit-tiktok","status":"ok"}` |
 
 ## J. Known bugs and blockers
-- **Cancelled jobs kept encoding**: Resolved in `0.2.1`. Cancelling or deleting a job (or its account) drops the job task, which kills its running ffmpeg / yt-dlp.
+- **Frontend infinite 404 polling bug**: Resolved in `0.3.0` (`JobProgress.svelte` stops `setInterval` and closes `EventSource` immediately on `404`/`401`/`403`; inline SVG favicon added to eliminate `/favicon.ico` 404s).
+- **8x concurrent NVENC session cap**: Measured inside production container on RTX 4060 Ti (driver `550.163.01`) — 6/8 simultaneous `h264_nvenc` sessions succeeded while 2 returned `OpenEncodeSessionEx failed: incompatible client key (21)`. Handled automatically by seamless CPU `libx264` fallback inside the same global compression slot (`active_gpu + active_cpu <= 8`).
+- **Cancelled jobs kept encoding**: Resolved in `0.2.1`. Updated in `0.3.0` to use per-job `CancellationToken`s with clean unregister (eliminates cancelled `HashSet` leak).
 - **TLS certificate on `tiktok.kouskous.stream`**: Resolved 2026-12-23. The ISP box had stopped forwarding port 80, so ACME HTTP-01 timed out. `myresolver` in Traefik (Portainer stack `7`) now uses TLS-ALPN-01 on port 443. Port 80 is still not forwarded, so plain `http://` URLs do not reach Traefik from the internet.
 - **Git push**: SSH authentication to GitHub works again as of 2026-12-23.
 - **Full end-to-end video download → encode → ZIP → offline browser playback test** should be executed with a real small Collection to verify every stage together.
@@ -87,7 +89,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 
 ## K. Deployment status
 - Dockerfile: Exists (`Dockerfile`)
-- Local image: Built (`exit-tiktok:0.2.1`)
+- Local image: Built (`exit-tiktok:0.3.0`, `sha256:a9f3e5c852778296d23108aba76c0a6510a6713200323`)
 - Compose file: Exists (`docker-compose.yml`, `pull_policy: never`, no `build:` directive)
 - Portainer stack: Created (`209`, name `exit-tiktok`, endpoint `6`)
 - Traefik: Configured via labels on existing `traefik_public` network (Traefik stack `7` modified 2026-12-23: ACME challenge type only)

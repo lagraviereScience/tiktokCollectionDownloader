@@ -72,7 +72,17 @@ export interface JobVideoFailureDto {
   error_message: string;
 }
 
+export interface JobPipelineCounts {
+  queued_download: number;
+  downloading: number;
+  queued_compression: number;
+  encoding: number;
+  completed: number;
+  failed: number;
+}
+
 export interface JobDetail extends JobSummary {
   collections: JobCollectionDto[];
   failures: JobVideoFailureDto[];
+  pipeline?: JobPipelineCounts;
 }

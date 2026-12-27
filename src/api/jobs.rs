@@ -97,12 +97,23 @@ pub struct JobVideoFailureDto {
     pub error_message: String,
 }
 
+#[derive(Debug, Serialize, Default)]
+pub struct JobPipelineCounts {
+    pub queued_download: i64,
+    pub downloading: i64,
+    pub queued_compression: i64,
+    pub encoding: i64,
+    pub completed: i64,
+    pub failed: i64,
+}
+
 #[derive(Debug, Serialize)]
 pub struct JobDetailResponse {
     #[serde(flatten)]
     pub job: JobSummary,
     pub collections: Vec<JobCollectionDto>,
     pub failures: Vec<JobVideoFailureDto>,
+    pub pipeline: JobPipelineCounts,
 }
 
 pub async fn create_job(
@@ -308,11 +319,40 @@ pub async fn get_job(
     })
     .collect();
 
+    let status_counts: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT status, COUNT(*) FROM job_videos WHERE job_id = ? GROUP BY status",
+    )
+    .bind(&job_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut pipeline = JobPipelineCounts::default();
+    for (st, cnt) in status_counts {
+        match st.as_str() {
+            "pending" => pipeline.queued_download = cnt,
+            "downloading" => pipeline.downloading = cnt,
+            "downloaded" => pipeline.queued_compression = cnt,
+            "encoding" => pipeline.encoding = cnt,
+            "completed" => pipeline.completed = cnt,
+            "failed" => pipeline.failed = cnt,
+            _ => {}
+        }
+    }
+
     Ok(Json(JobDetailResponse {
         job,
         collections: cols,
         failures,
+        pipeline,
     }))
+}
+
+pub async fn pipeline_metrics(
+    State(state): State<AppState>,
+    jar: CookieJar,
+) -> Result<Json<crate::downloads::worker::PipelineMetricsSnapshot>, AppError> {
+    let _user = require_user(&state.pool, &jar).await?;
+    Ok(Json(state.worker.pipeline_metrics().await))
 }
 
 pub async fn cancel_job(

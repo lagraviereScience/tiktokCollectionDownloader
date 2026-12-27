@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api } from '../lib/api';
+  import { api, ApiError } from '../lib/api';
   import { encodingLabel, formatBytes, formatDate, formatTimeRemaining, isArchiveExpired, isTerminalStatus, statusBadgeClass, statusLabel } from '../lib/format';
   import type { JobDetail } from '../lib/types';
 
@@ -15,12 +15,28 @@
       : 0
   );
 
+  let stopPolling: (() => void) | null = null;
+  let notFound = $state(false);
+
   async function refresh() {
     try {
       detail = await api.getJob(jobId);
       error = '';
+      notFound = false;
+      if (detail && isTerminalStatus(detail.status) && stopPolling) {
+        stopPolling();
+      }
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Failed to load job status.';
+      if (err instanceof ApiError && (err.status === 404 || err.status === 401 || err.status === 403)) {
+        notFound = err.status === 404;
+        error =
+          err.status === 404
+            ? 'This job no longer exists or was deleted.'
+            : err.message;
+        if (stopPolling) stopPolling();
+      } else {
+        error = err instanceof Error ? err.message : 'Failed to load job status.';
+      }
     } finally {
       loading = false;
     }
@@ -29,24 +45,47 @@
   $effect(() => {
     const id = jobId;
     loading = true;
-    refresh();
+    notFound = false;
+    let stopped = false;
 
     const es = new EventSource(`/api/jobs/${encodeURIComponent(id)}/events`);
-    es.addEventListener('progress', () => {
-      refresh();
-    });
-    const poll = setInterval(() => {
-      if (detail && isTerminalStatus(detail.status)) {
+    let poll: ReturnType<typeof setInterval> | null = null;
+
+    const cleanup = () => {
+      if (stopped) return;
+      stopped = true;
+      if (poll !== null) {
         clearInterval(poll);
-        es.close();
+        poll = null;
+      }
+      es.close();
+    };
+    stopPolling = cleanup;
+
+    es.addEventListener('progress', () => {
+      if (!stopped) refresh();
+    });
+    es.onerror = () => {
+      // Avoid tight reconnect storms if job was deleted or auth expired
+      if (notFound || (detail && isTerminalStatus(detail.status))) {
+        cleanup();
+      }
+    };
+
+    refresh();
+
+    poll = setInterval(() => {
+      if (stopped) return;
+      if (detail && isTerminalStatus(detail.status)) {
+        cleanup();
       } else {
         refresh();
       }
     }, 4000);
 
     return () => {
-      clearInterval(poll);
-      es.close();
+      cleanup();
+      stopPolling = null;
     };
   });
 
@@ -135,6 +174,15 @@
         <div><span class="label">Failed</span><strong>{detail.failed_videos}</strong></div>
         <div><span class="label">Archive size</span><strong>{formatBytes(detail.archive_size_bytes)}</strong></div>
       </div>
+
+      {#if detail.pipeline && !isTerminalStatus(detail.status)}
+        <div class="pipeline-strip tabular">
+          <span class="pipe-pill">Queued download: <strong>{detail.pipeline.queued_download}</strong></span>
+          <span class="pipe-pill pipe-active">Downloading: <strong>{detail.pipeline.downloading}</strong></span>
+          <span class="pipe-pill">Queued compression: <strong>{detail.pipeline.queued_compression}</strong></span>
+          <span class="pipe-pill pipe-active">Compressing: <strong>{detail.pipeline.encoding}</strong></span>
+        </div>
+      {/if}
 
       {#if detail.current_collection || detail.current_video}
         <div class="current-box">
@@ -235,6 +283,25 @@
     font-size: 0.88rem;
     line-height: 1.5;
   }
+  .pipeline-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.95rem;
+  }
+  .pipe-pill {
+    font-size: 0.8rem;
+    padding: 0.28rem 0.65rem;
+    border-radius: 999px;
+    background: var(--bg-elev-2);
+    color: var(--text-muted);
+  }
+  .pipe-pill strong { color: var(--text); }
+  .pipe-active {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .pipe-active strong { color: var(--accent); }
   .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .col-rows, .failures { display: flex; flex-direction: column; gap: 0.55rem; }

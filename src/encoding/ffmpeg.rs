@@ -31,6 +31,98 @@ impl EncodingMode {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct GpuCapabilities {
+    pub nvenc_available: bool,
+    pub encoder_name: Option<String>,
+    pub detail: String,
+}
+
+impl GpuCapabilities {
+    pub fn cpu_only(detail: impl Into<String>) -> Self {
+        Self {
+            nvenc_available: false,
+            encoder_name: None,
+            detail: detail.into(),
+        }
+    }
+}
+
+/// Actually test whether `h264_nvenc` can encode inside the current runtime container.
+/// Does NOT assume GPU availability just because `nvidia-smi` exists on the host.
+pub async fn probe_gpu_encoder(ffmpeg_bin: &str, enable_gpu: bool) -> GpuCapabilities {
+    if !enable_gpu {
+        return GpuCapabilities::cpu_only("Disabled via ENABLE_GPU_ENCODING=false");
+    }
+
+    let enc_out = match Command::new(ffmpeg_bin)
+        .kill_on_drop(true)
+        .arg("-hide_banner")
+        .arg("-encoders")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+    {
+        Ok(o) if o.status.success() => o,
+        Ok(_) => return GpuCapabilities::cpu_only("ffmpeg -encoders exited with non-zero status"),
+        Err(e) => return GpuCapabilities::cpu_only(format!("Failed to execute ffmpeg: {e}")),
+    };
+
+    let encoders = String::from_utf8_lossy(&enc_out.stdout);
+    if !encoders.contains("h264_nvenc") {
+        return GpuCapabilities::cpu_only("ffmpeg binary was not built with h264_nvenc support");
+    }
+
+    // Perform a tiny real functional encode to verify CUDA/NVENC access inside container
+    let probe = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        Command::new(ffmpeg_bin)
+            .kill_on_drop(true)
+            .arg("-y")
+            .arg("-hide_banner")
+            .arg("-loglevel")
+            .arg("error")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("testsrc=duration=0.4:size=256x256:rate=15")
+            .arg("-c:v")
+            .arg("h264_nvenc")
+            .arg("-preset")
+            .arg("p4")
+            .arg("-pix_fmt")
+            .arg("yuv420p")
+            .arg("-f")
+            .arg("null")
+            .arg("-")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output(),
+    )
+    .await;
+
+    match probe {
+        Ok(Ok(o)) if o.status.success() => GpuCapabilities {
+            nvenc_available: true,
+            encoder_name: Some("h264_nvenc".to_string()),
+            detail: "NVIDIA NVENC (h264_nvenc) verified working inside container".to_string(),
+        },
+        Ok(Ok(o)) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            GpuCapabilities::cpu_only(format!(
+                "h264_nvenc probe failed, falling back to CPU libx264: {err}"
+            ))
+        }
+        Ok(Err(e)) => {
+            GpuCapabilities::cpu_only(format!("Failed to spawn NVENC probe: {e}"))
+        }
+        Err(_) => {
+            GpuCapabilities::cpu_only("NVENC probe timed out; falling back to CPU libx264")
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MediaInfo {
     pub duration_secs: f64,
@@ -74,6 +166,8 @@ pub struct EncodeResult {
     pub applied_encoding_mode: String,
     pub size_limit_enforced: bool,
     pub audio_transcoded: bool,
+    pub encoder_used: String,
+    pub gpu_fallback: bool,
     pub warnings: Vec<String>,
 }
 
@@ -136,7 +230,6 @@ pub fn calculate_bitrate_plan(
             (total_kbps - desired_audio_kbps).floor() as u32,
         )
     } else if total_kbps >= (MIN_AUDIO_KBPS + MIN_VIDEO_KBPS) as f64 {
-        // Shrink video first while holding audio at 96 kbps if possible, else down to 64 kbps floor
         let a = if total_kbps - 96.0 >= MIN_VIDEO_KBPS as f64 {
             96.0
         } else {
@@ -161,7 +254,6 @@ pub fn calculate_bitrate_plan(
         ));
     }
 
-    // Choose a resolution ceiling appropriate for the available video bitrate
     let max_height = if video_kbps >= 1500 {
         1080
     } else if video_kbps >= 700 {
@@ -254,6 +346,9 @@ pub async fn probe_media(ffprobe_bin: &str, path: &Path) -> Result<MediaInfo, St
 }
 
 /// Process a downloaded video according to encoding mode and optional hard per-video max size.
+/// Automatically prefers NVIDIA NVENC (`h264_nvenc`) when `use_gpu` is true, and falls back
+/// seamlessly to CPU `libx264` if GPU fails or cannot satisfy the max size limit.
+#[allow(clippy::too_many_arguments)]
 pub async fn process_video(
     ffmpeg_bin: &str,
     ffprobe_bin: &str,
@@ -262,11 +357,14 @@ pub async fn process_video(
     mode: EncodingMode,
     max_size_bytes: Option<u64>,
     passlog_prefix: &Path,
+    use_gpu: bool,
 ) -> Result<EncodeResult, String> {
     let source = probe_media(ffprobe_bin, input).await?;
     let mut warnings = Vec::new();
     let mut audio_transcoded;
     let size_limit_enforced;
+    let encoder_used;
+    let mut gpu_fallback = false;
 
     if let Some(parent) = output.parent() {
         tokio::fs::create_dir_all(parent)
@@ -274,13 +372,12 @@ pub async fn process_video(
             .map_err(|e| format!("Failed to create processed dir: {e}"))?;
     }
 
-    // Step 1: If no max size limit OR file already fits cleanly under AsIs
     let needs_size_constrain = max_size_bytes
         .map(|limit| source.file_size_bytes > limit)
         .unwrap_or(false);
 
+    // Step 1: AsIs remux / copy when no size limit is exceeded
     if matches!(mode, EncodingMode::AsIs) && !needs_size_constrain {
-        // Prefer stream copy / remux to MP4 for maximum browser compatibility without quality loss
         let remux_ok = run_ffmpeg_remux(ffmpeg_bin, input, output).await.is_ok();
         if !remux_ok {
             tokio::fs::copy(input, output)
@@ -288,7 +385,6 @@ pub async fn process_video(
                 .map_err(|e| format!("Failed to copy source video: {e}"))?;
             warnings.push("Container remux to MP4 was unavailable; preserved original container.".into());
         }
-        // If remux unexpectedly pushed file above max_size_bytes, fall through to constrained encode
         let actual_size = tokio::fs::metadata(output)
             .await
             .map_err(|e| format!("Cannot stat output file: {e}"))?
@@ -306,34 +402,75 @@ pub async fn process_video(
                 applied_encoding_mode: mode.as_str().to_string(),
                 size_limit_enforced: max_size_bytes.is_some(),
                 audio_transcoded: false,
+                encoder_used: "copy".to_string(),
+                gpu_fallback: false,
                 warnings,
             });
         }
     }
 
-    // Step 2: Normal / Aggressive CRF encode (when no size constraint is triggered yet)
+    // Step 2: Normal / Aggressive quality encode (GPU NVENC first when available, else CPU libx264)
     if !needs_size_constrain && !matches!(mode, EncodingMode::AsIs) {
-        let (crf, preset, max_h, audio_kbps) = match mode {
-            EncodingMode::Normal => ("23", "medium", 1080u32, 128u32),
-            EncodingMode::Aggressive => ("30", "fast", 720u32, 96u32),
+        let (crf, cq, cpu_preset, gpu_preset, max_h, audio_kbps) = match mode {
+            EncodingMode::Normal => ("23", "25", "medium", "p4", 1080u32, 128u32),
+            EncodingMode::Aggressive => ("30", "32", "fast", "p5", 720u32, 96u32),
             EncodingMode::AsIs => unreachable!(),
         };
         let copy_audio = source.has_audio
             && source.audio_codec.as_deref() == Some("aac")
             && source.audio_bitrate_bps.unwrap_or(u64::MAX) <= (audio_kbps as u64) * 1000;
 
-        run_ffmpeg_crf(
-            ffmpeg_bin,
-            input,
-            output,
-            crf,
-            preset,
-            max_h,
-            source.has_audio,
-            copy_audio,
-            audio_kbps,
-        )
-        .await?;
+        if use_gpu {
+            match run_ffmpeg_nvenc_cq(
+                ffmpeg_bin,
+                input,
+                output,
+                cq,
+                gpu_preset,
+                max_h,
+                source.has_audio,
+                copy_audio,
+                audio_kbps,
+            )
+            .await
+            {
+                Ok(()) => {
+                    encoder_used = "h264_nvenc".to_string();
+                }
+                Err(e) => {
+                    tracing::warn!("NVENC encode failed ({e}); falling back to CPU libx264");
+                    warnings.push("GPU encoding failed for this video; fell back to CPU libx264.".into());
+                    gpu_fallback = true;
+                    encoder_used = "libx264".to_string();
+                    run_ffmpeg_crf(
+                        ffmpeg_bin,
+                        input,
+                        output,
+                        crf,
+                        cpu_preset,
+                        max_h,
+                        source.has_audio,
+                        copy_audio,
+                        audio_kbps,
+                    )
+                    .await?;
+                }
+            }
+        } else {
+            encoder_used = "libx264".to_string();
+            run_ffmpeg_crf(
+                ffmpeg_bin,
+                input,
+                output,
+                crf,
+                cpu_preset,
+                max_h,
+                source.has_audio,
+                copy_audio,
+                audio_kbps,
+            )
+            .await?;
+        }
         audio_transcoded = source.has_audio && !copy_audio;
 
         let encoded_size = tokio::fs::metadata(output)
@@ -341,7 +478,6 @@ pub async fn process_video(
             .map_err(|e| format!("Cannot stat encoded output: {e}"))?
             .len();
 
-        // If encoded result fits (or no limit), return it!
         if max_size_bytes.map(|limit| encoded_size <= limit).unwrap_or(true) {
             let final_info = probe_media(ffprobe_bin, output).await.unwrap_or_else(|_| source.clone());
             return Ok(EncodeResult {
@@ -355,23 +491,83 @@ pub async fn process_video(
                 applied_encoding_mode: mode.as_str().to_string(),
                 size_limit_enforced: max_size_bytes.is_some(),
                 audio_transcoded,
+                encoder_used,
+                gpu_fallback,
                 warnings,
             });
         }
-        // Otherwise fall through to strict two-pass size-constrained encoding
+
         warnings.push(format!(
-            "Initial {} encode ({:.2} MB) exceeded max size limit; re-encoding with two-pass size budget.",
+            "Initial {} encode ({:.2} MB) exceeded max size limit; re-encoding with strict size budget.",
             mode.as_str(),
             encoded_size as f64 / 1_000_000.0
         ));
     }
 
-    // Step 3: Strict max-size two-pass encoding with iterative safety factor backoff
+    // Step 3: Strict max-size encoding (GPU NVENC fast attempt first, then CPU two-pass fallback)
     let limit = max_size_bytes.ok_or_else(|| "Internal error: missing size limit".to_string())?;
     size_limit_enforced = true;
-    let safety_factors = [0.94, 0.85, 0.74, 0.62];
-
+    audio_transcoded = source.has_audio;
     let mut last_size = 0u64;
+
+    if use_gpu && !gpu_fallback {
+        for (attempt, safety) in [0.92f64, 0.80f64].iter().enumerate() {
+            let plan = calculate_bitrate_plan(
+                source.duration_secs,
+                limit,
+                source.has_audio,
+                mode,
+                *safety,
+            )?;
+            match run_ffmpeg_nvenc_bitrate(ffmpeg_bin, input, output, &plan, source.has_audio).await {
+                Ok(()) => {
+                    last_size = tokio::fs::metadata(output)
+                        .await
+                        .map_err(|e| format!("Cannot stat NVENC output: {e}"))?
+                        .len();
+                    if last_size <= limit {
+                        if attempt > 0 {
+                            warnings.push(format!(
+                                "GPU size-constrained encode converged on attempt {} (safety {safety:.2}).",
+                                attempt + 1
+                            ));
+                        }
+                        let final_info = probe_media(ffprobe_bin, output).await.unwrap_or_else(|_| source.clone());
+                        return Ok(EncodeResult {
+                            original_size_bytes: source.file_size_bytes,
+                            final_size_bytes: last_size,
+                            original_resolution: source.resolution_label(),
+                            final_resolution: final_info.resolution_label(),
+                            original_codecs: source.codecs_label(),
+                            final_codecs: final_info.codecs_label(),
+                            duration_secs: final_info.duration_secs.max(source.duration_secs),
+                            applied_encoding_mode: mode.as_str().to_string(),
+                            size_limit_enforced,
+                            audio_transcoded,
+                            encoder_used: "h264_nvenc".to_string(),
+                            gpu_fallback: false,
+                            warnings,
+                        });
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("NVENC size-constrained encode failed ({e}); falling back to CPU two-pass libx264");
+                    warnings.push("GPU size-constrained encode failed; fell back to CPU two-pass libx264.".into());
+                    gpu_fallback = true;
+                    break;
+                }
+            }
+        }
+        if !gpu_fallback {
+            warnings.push(format!(
+                "GPU encode ({last_size} bytes) exceeded max size ({limit} bytes); falling back to CPU two-pass libx264."
+            ));
+            gpu_fallback = true;
+        }
+    }
+
+    // CPU two-pass libx264 fallback (or primary when GPU is unavailable)
+    let safety_factors = [0.94, 0.85, 0.74, 0.62];
     for (attempt, safety) in safety_factors.iter().enumerate() {
         let plan = calculate_bitrate_plan(
             source.duration_secs,
@@ -392,17 +588,15 @@ pub async fn process_video(
         .await?;
         cleanup_passlogs(passlog_prefix).await;
 
-        audio_transcoded = source.has_audio;
         last_size = tokio::fs::metadata(output)
             .await
             .map_err(|e| format!("Cannot stat encoded output: {e}"))?
             .len();
 
-        // Hard byte-size validation
         if last_size <= limit {
             if attempt > 0 {
                 warnings.push(format!(
-                    "Converged within max size limit on attempt {} (safety factor {safety:.2}).",
+                    "Converged within max size limit on CPU attempt {} (safety factor {safety:.2}).",
                     attempt + 1
                 ));
             }
@@ -418,12 +612,13 @@ pub async fn process_video(
                 applied_encoding_mode: mode.as_str().to_string(),
                 size_limit_enforced,
                 audio_transcoded,
+                encoder_used: "libx264".to_string(),
+                gpu_fallback,
                 warnings,
             });
         }
     }
 
-    // Never accept an oversized file!
     let _ = tokio::fs::remove_file(output).await;
     Err(format!(
         "Unable to meet maximum video size of {limit} bytes after {} two-pass attempts (last output: {last_size} bytes).",
@@ -457,6 +652,144 @@ async fn run_ffmpeg_remux(ffmpeg_bin: &str, input: &Path, output: &Path) -> Resu
 
     if !status.status.success() {
         return Err(String::from_utf8_lossy(&status.stderr).trim().to_string());
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_ffmpeg_nvenc_cq(
+    ffmpeg_bin: &str,
+    input: &Path,
+    output: &Path,
+    cq: &str,
+    preset: &str,
+    max_height: u32,
+    has_audio: bool,
+    copy_audio: bool,
+    audio_kbps: u32,
+) -> Result<(), String> {
+    let scale = format!("scale=-2:'min(ih,{max_height})'");
+    let mut cmd = Command::new(ffmpeg_bin);
+    cmd.kill_on_drop(true)
+        .arg("-y")
+        .arg("-hide_banner")
+        .arg("-loglevel")
+        .arg("error")
+        .arg("-i")
+        .arg(input)
+        .arg("-map")
+        .arg("0:v:0")
+        .arg("-vf")
+        .arg(scale)
+        .arg("-c:v")
+        .arg("h264_nvenc")
+        .arg("-preset")
+        .arg(preset)
+        .arg("-rc")
+        .arg("vbr")
+        .arg("-cq")
+        .arg(cq)
+        .arg("-b:v")
+        .arg("0")
+        .arg("-pix_fmt")
+        .arg("yuv420p");
+
+    if has_audio {
+        cmd.arg("-map").arg("0:a:0?");
+        if copy_audio {
+            cmd.arg("-c:a").arg("copy");
+        } else {
+            cmd.arg("-c:a")
+                .arg("aac")
+                .arg("-b:a")
+                .arg(format!("{audio_kbps}k"));
+        }
+    } else {
+        cmd.arg("-an");
+    }
+
+    cmd.arg("-movflags").arg("+faststart").arg(output);
+
+    let out = cmd
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| format!("Failed to spawn ffmpeg (NVENC): {e}"))?;
+
+    if !out.status.success() {
+        return Err(format!(
+            "ffmpeg NVENC CQ encode failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+async fn run_ffmpeg_nvenc_bitrate(
+    ffmpeg_bin: &str,
+    input: &Path,
+    output: &Path,
+    plan: &BitratePlan,
+    has_audio: bool,
+) -> Result<(), String> {
+    let scale = format!("scale=-2:'min(ih,{})'", plan.max_height);
+    let vb = format!("{}k", plan.video_kbps);
+    let maxrate = format!("{}k", (plan.video_kbps as f64 * 1.12).round() as u32);
+    let bufsize = format!("{}k", (plan.video_kbps as f64 * 2.0).round() as u32);
+
+    let mut cmd = Command::new(ffmpeg_bin);
+    cmd.kill_on_drop(true)
+        .arg("-y")
+        .arg("-hide_banner")
+        .arg("-loglevel")
+        .arg("error")
+        .arg("-i")
+        .arg(input)
+        .arg("-map")
+        .arg("0:v:0")
+        .arg("-vf")
+        .arg(&scale)
+        .arg("-c:v")
+        .arg("h264_nvenc")
+        .arg("-preset")
+        .arg("p5")
+        .arg("-rc")
+        .arg("vbr")
+        .arg("-b:v")
+        .arg(&vb)
+        .arg("-maxrate")
+        .arg(&maxrate)
+        .arg("-bufsize")
+        .arg(&bufsize)
+        .arg("-pix_fmt")
+        .arg("yuv420p");
+
+    if has_audio {
+        cmd.arg("-map")
+            .arg("0:a:0?")
+            .arg("-c:a")
+            .arg("aac")
+            .arg("-b:a")
+            .arg(format!("{}k", plan.audio_kbps));
+    } else {
+        cmd.arg("-an");
+    }
+
+    cmd.arg("-movflags").arg("+faststart").arg(output);
+
+    let out = cmd
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| format!("Failed to spawn ffmpeg (NVENC bitrate): {e}"))?;
+
+    if !out.status.success() {
+        return Err(format!(
+            "ffmpeg NVENC bitrate encode failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     Ok(())
 }
@@ -661,7 +994,6 @@ mod tests {
 
     #[test]
     fn bitrate_plan_prioritizes_audio() {
-        // 30s video, 1.0 MB decimal limit, with audio
         let plan = calculate_bitrate_plan(30.0, 1_000_000, true, EncodingMode::Normal, 0.94).unwrap();
         assert!(plan.audio_kbps >= 64);
         assert!(plan.video_kbps >= MIN_VIDEO_KBPS);
@@ -670,7 +1002,6 @@ mod tests {
 
     #[test]
     fn bitrate_plan_rejects_impossible_size() {
-        // 120s video cannot fit into 200 KB with acceptable audio + video
         let res = calculate_bitrate_plan(120.0, 200_000, true, EncodingMode::Aggressive, 0.94);
         assert!(res.is_err());
     }

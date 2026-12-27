@@ -48,7 +48,19 @@ async fn main() -> anyhow::Result<()> {
     let pool = database::init_db(&config.db_path()).await?;
     let _ = cleanup_expired_sessions(&pool).await;
 
-    let worker = WorkerHandle::new(pool.clone(), config.clone(), storage.clone());
+    let gpu_caps = encoding::ffmpeg::probe_gpu_encoder(
+        &config.ffmpeg_bin,
+        config.enable_gpu_encoding,
+    )
+    .await;
+    tracing::info!(
+        nvenc_available = gpu_caps.nvenc_available,
+        encoder = ?gpu_caps.encoder_name,
+        detail = %gpu_caps.detail,
+        "GPU encoder capability probe finished"
+    );
+
+    let worker = WorkerHandle::new(pool.clone(), config.clone(), storage.clone(), gpu_caps);
     worker.recover_interrupted_jobs().await;
 
     // 24-hour artifact retention: run one pass at startup to catch jobs that expired while offline,
@@ -99,6 +111,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/jobs/:id/events", get(api::jobs::job_events))
         .route("/api/jobs/:id/cancel", post(api::jobs::cancel_job))
         .route("/api/jobs/:id/archive", get(api::jobs::download_archive))
+        .route("/api/metrics/pipeline", get(api::jobs::pipeline_metrics))
         .fallback_service(static_service)
         .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024))
         .layer(SetResponseHeaderLayer::overriding(

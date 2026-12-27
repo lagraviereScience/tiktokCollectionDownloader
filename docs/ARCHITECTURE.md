@@ -45,7 +45,32 @@ stateDiagram-v2
     encoding --> cancelled
 ```
 
-On container startup, `recover_interrupted_jobs()` resets any job in `discovering`, `downloading`, `encoding`, or `packaging` back to `queued` and resets in-flight videos to `pending`, while keeping already-completed videos intact so work is never duplicated.
+On container startup, `recover_interrupted_jobs()` resets any job in `discovering`, `downloading`, `encoding`, or `packaging` back to `queued` and resets in-flight videos:
+- Videos interrupted while `encoding` that still have their persisted `raw_path` on disk revert to `downloaded` and jump straight into the compression queue without re-downloading.
+- Videos interrupted mid-`downloading` revert to `pending`.
+- Completed videos remain `completed` so work is never duplicated.
+
+## Global Parallel Pipeline (v0.3.0)
+
+```text
+Collection discovery -> DownloadScheduler (global <= 20, default 6, per-origin <= 4)
+                     -> CompressionScheduler (HARD global <= 8 combined GPU + CPU)
+                     -> Atomic ZIP packager
+```
+
+- **Global Download Scheduler (`src/downloads/scheduler.rs`)**:
+  - One shared scheduler across ALL users and ALL jobs.
+  - Enforces global ceiling (`MAX_CONCURRENT_DOWNLOADS <= 20`, default `6`), per-origin cap (`MAX_CONCURRENT_DOWNLOADS_PER_ORIGIN`, default `4`), request pacing (`DOWNLOAD_START_INTERVAL_MS`, default `250`ms), and `--concurrent-fragments=1` so yt-dlp never multiplies outbound connections.
+  - Round-robin user fairness prevents any single large Collection from starving other users.
+  - HTTP `429` immediately halves `effective_max_downloads`, applies global exponential cooldown + jitter, and increases pacing delay; 10 consecutive clean successes step concurrency back up cautiously by `+1`.
+- **Global Compression Scheduler (`src/encoding/scheduler.rs`)**:
+  - One shared scheduler across ALL users, ALL jobs, and ALL hardware (`active_gpu + active_cpu <= MAX_CONCURRENT_COMPRESSION <= 8`).
+  - Compression slots are held across the entire `process_video` call (including GPU attempt, retry, and CPU two-pass fallback) until FFmpeg exits.
+  - Fair round-robin scheduling across users.
+- **GPU Detection & Automatic CPU Fallback (`src/encoding/ffmpeg.rs`)**:
+  - Real functional `h264_nvenc` probe runs at startup inside the container.
+  - Uses NVIDIA NVENC when available; falls back automatically to CPU `libx264` if GPU is unavailable, fails, or cannot meet the hard per-video max file size.
+- **Pipeline Metrics**: authenticated `GET /api/metrics/pipeline` exposes aggregate download/compression telemetry (no PII or secrets).
 
 ## 24-Hour Artifact Retention Policy
 - Every terminal job (`completed`, `completed_with_warnings`, `failed`, `cancelled`) persists `artifacts_expire_at = finished_at + 86400s` (UTC, fixed — never reset on login, history view, or ZIP download).

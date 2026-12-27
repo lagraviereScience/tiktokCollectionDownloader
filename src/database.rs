@@ -160,6 +160,11 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .await?;
 
+    // Additive pipeline recovery column so downloaded videos survive restarts
+    // and jump straight to the compression queue without re-downloading.
+    add_column_if_missing(pool, "job_videos", "raw_path", "TEXT").await?;
+    add_column_if_missing(pool, "job_videos", "encoder_used", "TEXT").await?;
+
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_jobs_artifacts_expire ON jobs(artifacts_expire_at);",
     )

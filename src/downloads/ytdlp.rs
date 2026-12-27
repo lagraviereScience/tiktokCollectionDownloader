@@ -17,6 +17,88 @@ pub struct CollectionVideoEntry {
     pub position: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadErrorKind {
+    RateLimited,    // HTTP 429
+    Forbidden,      // HTTP 403
+    Transient,      // 5xx, timeout, reset, DNS, temp network failure
+    Permanent,      // Deleted, private, unavailable, invalid URL
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadError {
+    pub kind: DownloadErrorKind,
+    pub message: String,
+}
+
+impl DownloadError {
+    pub fn is_retryable(&self) -> bool {
+        matches!(
+            self.kind,
+            DownloadErrorKind::RateLimited
+                | DownloadErrorKind::Forbidden
+                | DownloadErrorKind::Transient
+        )
+    }
+}
+
+pub fn classify_ytdlp_error(stderr: &str) -> DownloadError {
+    let msg = stderr
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("Download failed")
+        .trim()
+        .to_string();
+    let lower = stderr.to_ascii_lowercase();
+
+    let kind = if lower.contains("429") || lower.contains("too many requests") || lower.contains("rate limit") {
+        DownloadErrorKind::RateLimited
+    } else if lower.contains("http error 403") || lower.contains("403 forbidden") {
+        DownloadErrorKind::Forbidden
+    } else if lower.contains("video not available")
+        || lower.contains("private video")
+        || lower.contains("this video is private")
+        || lower.contains("deleted")
+        || lower.contains("has been removed")
+        || lower.contains("status code 10204")
+        || lower.contains("unsupported url")
+        || lower.contains("no video formats found")
+        || lower.contains("invalid video")
+        || lower.contains("unexpected video host")
+    {
+        DownloadErrorKind::Permanent
+    } else if lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("connection reset")
+        || lower.contains("connection refused")
+        || lower.contains("temporary failure in name resolution")
+        || lower.contains("name or service not known")
+        || lower.contains("http error 5")
+        || lower.contains("500")
+        || lower.contains("502")
+        || lower.contains("503")
+        || lower.contains("504")
+        || lower.contains("ssl")
+        || lower.contains("eof")
+        || lower.contains("unable to download webpage")
+    {
+        DownloadErrorKind::Transient
+    } else {
+        DownloadErrorKind::Permanent
+    };
+
+    DownloadError { kind, message: msg }
+}
+
+/// Extract origin host from a validated URL for per-origin concurrency control.
+pub fn extract_origin_host(url_str: &str) -> String {
+    url::Url::parse(url_str)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .unwrap_or_else(|| "tiktok.com".to_string())
+}
+
 /// Enumerate videos in a public TikTok Collection using yt-dlp's `tiktok:collection` extractor.
 /// Runs with explicit argument lists (no shell interpolation).
 pub async fn enumerate_collection_videos(
@@ -33,6 +115,10 @@ pub async fn enumerate_collection_videos(
             .arg("--flat-playlist")
             .arg("--dump-json")
             .arg("--no-warnings")
+            .arg("--retries")
+            .arg("2")
+            .arg("--retry-sleep")
+            .arg("http:exp=1:15")
             .arg("--")
             .arg(collection_url)
             .stdout(Stdio::piped())
@@ -108,17 +194,24 @@ pub async fn enumerate_collection_videos(
 }
 
 /// Download a single TikTok video into `target_dir/<video_id>.<ext>` using yt-dlp.
-/// Returns the actual downloaded file path.
+/// Returns the actual downloaded file path and its size in bytes.
+/// Retries & backoff are coordinated by the global DownloadScheduler; yt-dlp's own
+/// internal concurrency is strictly bounded via `--concurrent-fragments`.
 pub async fn download_single_video(
     ytdlp_bin: &str,
     video_url: &str,
     target_dir: &Path,
     video_id: &str,
-) -> Result<PathBuf, String> {
-    validate_video_url(video_url).map_err(|e| e.to_string())?;
-    tokio::fs::create_dir_all(target_dir)
-        .await
-        .map_err(|e| format!("Failed to create download directory: {e}"))?;
+    concurrent_fragments: u32,
+) -> Result<(PathBuf, u64), DownloadError> {
+    validate_video_url(video_url).map_err(|e| DownloadError {
+        kind: DownloadErrorKind::Permanent,
+        message: e.to_string(),
+    })?;
+    tokio::fs::create_dir_all(target_dir).await.map_err(|e| DownloadError {
+        kind: DownloadErrorKind::Transient,
+        message: format!("Failed to create download directory: {e}"),
+    })?;
 
     let safe_id: String = video_id
         .chars()
@@ -126,10 +219,14 @@ pub async fn download_single_video(
         .take(40)
         .collect();
     if safe_id.is_empty() {
-        return Err("Invalid video identifier".to_string());
+        return Err(DownloadError {
+            kind: DownloadErrorKind::Permanent,
+            message: "Invalid video identifier".to_string(),
+        });
     }
 
     let template = target_dir.join(format!("{safe_id}.%(ext)s"));
+    let frags = concurrent_fragments.clamp(1, 4).to_string();
 
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(240),
@@ -139,10 +236,14 @@ pub async fn download_single_video(
             .arg("--no-playlist")
             .arg("--no-part")
             .arg("--no-warnings")
+            .arg("--concurrent-fragments")
+            .arg(&frags)
             .arg("--retries")
-            .arg("3")
+            .arg("1")
             .arg("--fragment-retries")
-            .arg("3")
+            .arg("2")
+            .arg("--retry-sleep")
+            .arg("fragment:exp=1:10")
             .arg("-f")
             .arg("bestvideo+bestaudio/best")
             .arg("--merge-output-format")
@@ -156,34 +257,80 @@ pub async fn download_single_video(
             .output(),
     )
     .await
-    .map_err(|_| "Video download timed out".to_string())?
-    .map_err(|e| format!("Failed to spawn yt-dlp: {e}"))?;
+    .map_err(|_| DownloadError {
+        kind: DownloadErrorKind::Transient,
+        message: "Video download timed out".to_string(),
+    })?
+    .map_err(|e| DownloadError {
+        kind: DownloadErrorKind::Transient,
+        message: format!("Failed to spawn yt-dlp: {e}"),
+    })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let msg = stderr
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("Download failed");
-        return Err(msg.trim().to_string());
+        return Err(classify_ytdlp_error(&stderr));
     }
 
     // Locate the downloaded file matching safe_id.*
-    let mut dir = tokio::fs::read_dir(target_dir)
-        .await
-        .map_err(|e| format!("Failed to read download dir: {e}"))?;
+    let mut dir = tokio::fs::read_dir(target_dir).await.map_err(|e| DownloadError {
+        kind: DownloadErrorKind::Transient,
+        message: format!("Failed to read download dir: {e}"),
+    })?;
     let prefix = format!("{safe_id}.");
-    while let Some(entry) = dir
-        .next_entry()
-        .await
-        .map_err(|e| format!("Error scanning download dir: {e}"))?
-    {
+    while let Some(entry) = dir.next_entry().await.map_err(|e| DownloadError {
+        kind: DownloadErrorKind::Transient,
+        message: format!("Error scanning download dir: {e}"),
+    })? {
         let name = entry.file_name().to_string_lossy().to_string();
         if name.starts_with(&prefix) && !name.ends_with(".part") && !name.ends_with(".ytdl") {
-            return Ok(entry.path());
+            let path = entry.path();
+            let size = tokio::fs::metadata(&path)
+                .await
+                .map(|m| m.len())
+                .unwrap_or(0);
+            return Ok((path, size));
         }
     }
 
-    Err("yt-dlp exited successfully but no output file was found".to_string())
+    Err(DownloadError {
+        kind: DownloadErrorKind::Transient,
+        message: "yt-dlp exited successfully but no output file was found".to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_ytdlp_errors_accurately() {
+        assert_eq!(
+            classify_ytdlp_error("ERROR: HTTP Error 429: Too Many Requests").kind,
+            DownloadErrorKind::RateLimited
+        );
+        assert_eq!(
+            classify_ytdlp_error("ERROR: HTTP Error 403: Forbidden").kind,
+            DownloadErrorKind::Forbidden
+        );
+        assert_eq!(
+            classify_ytdlp_error("ERROR: HTTP Error 503: Service Unavailable").kind,
+            DownloadErrorKind::Transient
+        );
+        assert_eq!(
+            classify_ytdlp_error("ERROR: Video not available, status code 10204").kind,
+            DownloadErrorKind::Permanent
+        );
+        assert_eq!(
+            classify_ytdlp_error("ERROR: Connection reset by peer").kind,
+            DownloadErrorKind::Transient
+        );
+    }
+
+    #[test]
+    fn extracts_origin_host() {
+        assert_eq!(
+            extract_origin_host("https://www.tiktok.com/@user/video/123"),
+            "www.tiktok.com"
+        );
+    }
 }
