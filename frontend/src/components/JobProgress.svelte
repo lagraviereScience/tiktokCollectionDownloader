@@ -10,10 +10,34 @@
   let error = $state('');
   let loading = $state(true);
 
-  const percent = $derived(
-    detail && detail.total_videos > 0
-      ? Math.min(100, Math.round(((detail.completed_videos + detail.failed_videos) / detail.total_videos) * 100))
-      : 0
+  const isArchiveFullyReady = $derived(
+    Boolean(
+      detail &&
+        detail.archive_ready &&
+        detail.archive_validated &&
+        (detail.status === 'completed' || detail.status === 'completed_with_warnings')
+    )
+  );
+  const isPackingOrValidating = $derived(
+    Boolean(detail && (detail.status === 'packaging' || detail.status === 'validating'))
+  );
+  const overallPercent = $derived.by(() => {
+    if (!detail) return 0;
+    if (isArchiveFullyReady) return 100;
+    const raw = Number.isFinite(detail.overall_progress) ? detail.overall_progress : 0;
+    return Math.max(0, Math.min(99, raw));
+  });
+  const displayPercent = $derived(
+    isArchiveFullyReady ? 100 : Math.min(99, Math.round(overallPercent))
+  );
+  const videoPercent = $derived(
+    detail ? Math.max(0, Math.min(100, Math.round(detail.video_progress || 0))) : 0
+  );
+  const commentPercent = $derived(
+    detail ? Math.max(0, Math.min(100, Math.round(detail.comment_progress || 0))) : 0
+  );
+  const packagingPercent = $derived(
+    detail ? Math.max(0, Math.min(100, Math.round(detail.packaging_progress || 0))) : 0
   );
 
   let stopPolling: (() => void) | null = null;
@@ -144,7 +168,7 @@
         </div>
 
         <div class="actions">
-          {#if detail.archive_ready && !isArchiveExpired(detail)}
+          {#if isArchiveFullyReady && !isArchiveExpired(detail)}
             <a class="btn btn-primary" href={`/api/jobs/${encodeURIComponent(detail.id)}/archive`} download>
               Download ZIP ({formatBytes(detail.archive_size_bytes)})
             </a>
@@ -174,17 +198,31 @@
             <path d="M12 22V12" />
           </svg>
           <span>
-            <strong>All videos are ready!</strong> We're now preparing your ZIP archive. You can leave this page while we finish packaging everything.
+            {#if detail.include_comments}
+              <strong>Videos and comments are ready!</strong> We're now packing everything into your ZIP archive ({packagingPercent}%). You can leave this page while we finish.
+            {:else}
+              <strong>All videos are ready!</strong> We're now preparing your ZIP archive ({packagingPercent}%). You can leave this page while we finish packaging everything.
+            {/if}
           </span>
         </div>
-      {:else if detail.status === 'completed' && detail.archive_ready && !isArchiveExpired(detail)}
+      {:else if detail.status === 'validating'}
+        <div class="bg-notice packaging-notice mt" role="status">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+            <path d="m9 12 2 2 4-4" />
+          </svg>
+          <span>
+            <strong>Validating ZIP archive integrity...</strong> Checking manifest, videos, comments, and archive structure before unlocking download.
+          </span>
+        </div>
+      {:else if isArchiveFullyReady && !isArchiveExpired(detail)}
         <div class="bg-notice mt" role="status">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
             <polyline points="22 4 12 14.01 9 11.01" />
           </svg>
           <span>
-            <strong>Your archive is ready!</strong> Your Collections are now safely packaged.
+            <strong>Your archive is ready!</strong> Your Collections are validated and safely packaged.
           </span>
         </div>
       {:else if !isTerminalStatus(detail.status)}
@@ -200,40 +238,52 @@
       {/if}
 
       <MinerProgress
-        {percent}
+        percent={overallPercent}
         status={detail.status}
         encodingMode={detail.encoding_mode}
         completedVideos={detail.completed_videos}
         jobKey={detail.id}
       />
 
-      <p class="stage">{detail.status === 'packaging' ? 'Preparing your ZIP archive...' : detail.stage_message}</p>
+      <p class="stage">
+        {detail.status === 'validating'
+          ? 'Validating ZIP archive integrity...'
+          : detail.stage_message}
+      </p>
 
       <div
         class="progress-track"
         role="progressbar"
-        aria-label={detail.status === 'packaging' ? 'Preparing ZIP archive' : 'Video processing progress'}
-        aria-valuenow={detail.status === 'packaging' ? undefined : percent}
+        aria-label={isPackingOrValidating ? 'Packaging and validating ZIP archive' : 'Overall archive progress'}
+        aria-valuenow={displayPercent}
         aria-valuemin="0"
         aria-valuemax="100"
       >
         <div
           class="progress-fill"
-          class:is-packaging={detail.status === 'packaging'}
-          class:is-done={detail.status === 'completed'}
-          class:is-warn={detail.status === 'completed_with_warnings'}
-          style={`width: ${detail.status === 'packaging' ? 100 : percent}%`}
+          class:is-packaging={isPackingOrValidating}
+          class:is-done={detail.status === 'completed' && isArchiveFullyReady}
+          class:is-warn={detail.status === 'completed_with_warnings' && isArchiveFullyReady}
+          style={`width: ${displayPercent}%`}
         ></div>
       </div>
 
       <div class="stats tabular">
         <div>
-          <span class="label">Progress</span>
-          <strong>{detail.status === 'packaging' ? 'Packaging ZIP' : `${percent}%`}</strong>
+          <span class="label">Overall progress</span>
+          <strong>{displayPercent}%</strong>
         </div>
         <div><span class="label">Completed</span><strong>{detail.completed_videos} / {detail.total_videos}</strong></div>
         <div><span class="label">Failed</span><strong>{detail.failed_videos}</strong></div>
         <div><span class="label">Archive size</span><strong>{formatBytes(detail.archive_size_bytes)}</strong></div>
+      </div>
+
+      <div class="workstream-strip tabular" aria-label="Progress breakdown by stage">
+        <span class="ws-chip">Videos: <strong>{videoPercent}%</strong></span>
+        {#if detail.include_comments}
+          <span class="ws-chip">Comments: <strong>{commentPercent}%</strong></span>
+        {/if}
+        <span class="ws-chip">ZIP archive: <strong>{packagingPercent}%</strong></span>
       </div>
 
       {#if detail.pipeline && !isTerminalStatus(detail.status)}
@@ -423,6 +473,21 @@
     gap: 0.5rem;
     margin-top: 0.95rem;
   }
+  .workstream-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem 0.65rem;
+    margin-top: 0.8rem;
+  }
+  .ws-chip {
+    font-size: 0.8rem;
+    padding: 0.24rem 0.6rem;
+    border-radius: var(--radius-sm);
+    background: var(--bg-elev-2);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+  .ws-chip strong { color: var(--text); }
   .pipe-pill {
     font-size: 0.8rem;
     padding: 0.28rem 0.65rem;

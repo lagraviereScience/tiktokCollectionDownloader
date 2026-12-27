@@ -82,6 +82,11 @@ pub struct JobSummary {
     pub total_replies_retrieved: i64,
     pub archive_size_bytes: Option<i64>,
     pub archive_ready: bool,
+    pub archive_validated: bool,
+    pub overall_progress: f64,
+    pub video_progress: f64,
+    pub comment_progress: f64,
+    pub packaging_progress: f64,
     pub error_summary: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -274,7 +279,9 @@ pub async fn list_jobs(
                total_collections, total_videos, completed_videos, failed_videos,
                comments_complete_videos, comments_partial_videos, comments_unavailable_videos,
                comments_failed_videos, total_text_comments, total_replies_retrieved,
-               archive_size_bytes, archive_ready, error_summary,
+               archive_size_bytes, archive_ready, archive_validated,
+               overall_progress, video_progress, comment_progress, packaging_progress,
+               error_summary,
                created_at, updated_at, started_at, finished_at,
                artifacts_expire_at, artifacts_deleted_at, artifacts_status
         FROM jobs
@@ -507,8 +514,10 @@ pub async fn download_archive(
                 .to_string(),
         ));
     }
-    if !job.archive_ready {
-        return Err(AppError::NotFound("Archive is not ready yet.".to_string()));
+    if !job.archive_ready || !job.archive_validated {
+        return Err(AppError::NotFound(
+            "Archive is still being packaged or validated.".to_string(),
+        ));
     }
 
     let archive_path = state.storage.job_archive_path(&user.id, &job_id)?;
@@ -597,7 +606,9 @@ async fn fetch_job_summary(
                total_collections, total_videos, completed_videos, failed_videos,
                comments_complete_videos, comments_partial_videos, comments_unavailable_videos,
                comments_failed_videos, total_text_comments, total_replies_retrieved,
-               archive_size_bytes, archive_ready, error_summary,
+               archive_size_bytes, archive_ready, archive_validated,
+               overall_progress, video_progress, comment_progress, packaging_progress,
+               error_summary,
                created_at, updated_at, started_at, finished_at,
                artifacts_expire_at, artifacts_deleted_at, artifacts_status
         FROM jobs

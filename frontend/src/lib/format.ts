@@ -28,6 +28,7 @@ export function statusLabel(status: string): string {
     case 'downloading': return 'Downloading';
     case 'encoding': return 'Encoding';
     case 'packaging': return 'Packaging ZIP';
+    case 'validating': return 'Validating ZIP';
     case 'completed': return 'Completed';
     case 'completed_with_warnings': return 'Completed with warnings';
     case 'failed': return 'Failed';
@@ -45,7 +46,8 @@ export function statusBadgeClass(status: string): string {
     case 'discovering':
     case 'downloading':
     case 'encoding':
-    case 'packaging': return 'badge-accent';
+    case 'packaging':
+    case 'validating': return 'badge-accent';
     default: return 'badge-neutral';
   }
 }

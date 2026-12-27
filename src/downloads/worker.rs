@@ -28,6 +28,94 @@ use crate::encoding::resources::AdaptivePolicy;
 use crate::encoding::scheduler::{CompressionMetricsSnapshot, CompressionScheduler};
 use crate::storage::{sanitize_path_component, Storage};
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProgressBreakdown {
+    pub overall: f64,
+    pub video: f64,
+    pub comments: f64,
+    pub packaging: f64,
+}
+
+/// Compute a unified, monotonic progress breakdown across video processing,
+/// comment extraction, and ZIP packaging/validation.
+/// Strict invariant: `overall` reaches 100.0 ONLY when `archive_validated_and_ready` is true;
+/// otherwise it is clamped to at most 99.0.
+pub fn compute_unified_progress(
+    video_units: f64,
+    comment_units: f64,
+    total_videos: i64,
+    include_comments: bool,
+    packaging_fraction: f64,
+    archive_validated_and_ready: bool,
+    previous_overall: f64,
+) -> ProgressBreakdown {
+    let denom = total_videos.max(0) as f64;
+    let video_frac = if denom > 0.0 {
+        (video_units / denom).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let comment_frac = if include_comments {
+        if denom > 0.0 {
+            (comment_units / denom).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    let pack_frac = packaging_fraction.clamp(0.0, 1.0);
+
+    let (w_video, w_comment, w_pack) = if include_comments {
+        (0.65, 0.20, 0.15)
+    } else {
+        (0.82, 0.0, 0.18)
+    };
+
+    if archive_validated_and_ready {
+        return ProgressBreakdown {
+            overall: 100.0,
+            video: 100.0,
+            comments: if include_comments { 100.0 } else { 0.0 },
+            packaging: 100.0,
+        };
+    }
+
+    let raw_overall = (video_frac * w_video + comment_frac * w_comment + pack_frac * w_pack) * 100.0;
+    let overall = raw_overall
+        .max(previous_overall.clamp(0.0, 99.0))
+        .clamp(0.0, 99.0);
+
+    ProgressBreakdown {
+        overall,
+        video: video_frac * 100.0,
+        comments: comment_frac * 100.0,
+        packaging: pack_frac * 100.0,
+    }
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct JobEventRow {
+    status: String,
+    stage_message: String,
+    current_collection: Option<String>,
+    current_video: Option<String>,
+    total_videos: i64,
+    completed_videos: i64,
+    failed_videos: i64,
+    comments_complete_videos: i64,
+    comments_partial_videos: i64,
+    comments_unavailable_videos: i64,
+    comments_failed_videos: i64,
+    total_text_comments: i64,
+    total_replies_retrieved: i64,
+    overall_progress: f64,
+    video_progress: f64,
+    comment_progress: f64,
+    packaging_progress: f64,
+    archive_validated: i64,
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct JobEvent {
     pub job_id: String,
@@ -44,6 +132,11 @@ pub struct JobEvent {
     pub comments_failed_videos: i64,
     pub total_text_comments: i64,
     pub total_replies_retrieved: i64,
+    pub overall_progress: f64,
+    pub video_progress: f64,
+    pub comment_progress: f64,
+    pub packaging_progress: f64,
+    pub archive_validated: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -64,6 +157,7 @@ pub struct WorkerHandle {
     download_scheduler: DownloadScheduler,
     compression_scheduler: CompressionScheduler,
     comment_scheduler: CommentScheduler,
+    comment_video_sem: Arc<Semaphore>,
     comment_provider: Arc<dyn CommentProvider>,
     cancel_tokens: Arc<Mutex<HashMap<String, CancellationToken>>>,
     active_jobs: Arc<std::sync::atomic::AtomicUsize>,
@@ -150,6 +244,7 @@ impl WorkerHandle {
             config.comment_retry_backoff_max_secs,
             config.comment_max_retries,
         );
+        let comment_video_sem = Arc::new(Semaphore::new(config.max_concurrent_comments.max(1)));
         let comment_provider: Arc<dyn CommentProvider> = Arc::new(PublicWebCommentProvider::new());
 
         tracing::info!(
@@ -180,6 +275,7 @@ impl WorkerHandle {
             download_scheduler,
             compression_scheduler,
             comment_scheduler,
+            comment_video_sem,
             comment_provider,
             cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
             active_jobs: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -245,13 +341,32 @@ impl WorkerHandle {
     /// `raw_path` on disk resume straight at compression without re-downloading!
     pub async fn recover_interrupted_jobs(&self) {
         let now = Utc::now().to_rfc3339();
+        let interrupted: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, user_id FROM jobs WHERE status IN ('discovering', 'downloading', 'encoding', 'packaging', 'validating')",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+
+        for (job_id, user_id) in &interrupted {
+            if let Ok(tmp_zip) = self.storage.job_archive_tmp_path(user_id, job_id) {
+                if tmp_zip.exists() {
+                    let _ = tokio::fs::remove_file(&tmp_zip).await;
+                }
+            }
+        }
+
         let res = sqlx::query(
             r#"
             UPDATE jobs
             SET status = 'queued',
                 stage_message = 'Recovered after server restart; resuming remaining work.',
+                archive_ready = 0,
+                archive_validated = 0,
+                packaging_progress = 0.0,
+                overall_progress = MIN(overall_progress, 99.0),
                 updated_at = ?
-            WHERE status IN ('discovering', 'downloading', 'encoding', 'packaging')
+            WHERE status IN ('discovering', 'downloading', 'encoding', 'packaging', 'validating')
             "#,
         )
         .bind(&now)
@@ -385,26 +500,14 @@ impl WorkerHandle {
     }
 
     async fn emit(&self, job_id: &str) {
-        let row: Option<(
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            i64,
-            i64,
-            i64,
-            i64,
-            i64,
-            i64,
-            i64,
-            i64,
-            i64,
-        )> = sqlx::query_as(
+        let row: Option<JobEventRow> = sqlx::query_as(
             r#"
             SELECT status, stage_message, current_collection, current_video,
                    total_videos, completed_videos, failed_videos,
                    comments_complete_videos, comments_partial_videos, comments_unavailable_videos,
-                   comments_failed_videos, total_text_comments, total_replies_retrieved
+                   comments_failed_videos, total_text_comments, total_replies_retrieved,
+                   overall_progress, video_progress, comment_progress, packaging_progress,
+                   archive_validated
             FROM jobs WHERE id = ?
             "#,
         )
@@ -414,37 +517,27 @@ impl WorkerHandle {
         .ok()
         .flatten();
 
-        if let Some((
-            status,
-            stage_message,
-            current_collection,
-            current_video,
-            total_videos,
-            completed_videos,
-            failed_videos,
-            comments_complete_videos,
-            comments_partial_videos,
-            comments_unavailable_videos,
-            comments_failed_videos,
-            total_text_comments,
-            total_replies_retrieved,
-        )) = row
-        {
+        if let Some(r) = row {
             let _ = self.events_tx.send(JobEvent {
                 job_id: job_id.to_string(),
-                status,
-                stage_message,
-                current_collection,
-                current_video,
-                total_videos,
-                completed_videos,
-                failed_videos,
-                comments_complete_videos,
-                comments_partial_videos,
-                comments_unavailable_videos,
-                comments_failed_videos,
-                total_text_comments,
-                total_replies_retrieved,
+                status: r.status,
+                stage_message: r.stage_message,
+                current_collection: r.current_collection,
+                current_video: r.current_video,
+                total_videos: r.total_videos,
+                completed_videos: r.completed_videos,
+                failed_videos: r.failed_videos,
+                comments_complete_videos: r.comments_complete_videos,
+                comments_partial_videos: r.comments_partial_videos,
+                comments_unavailable_videos: r.comments_unavailable_videos,
+                comments_failed_videos: r.comments_failed_videos,
+                total_text_comments: r.total_text_comments,
+                total_replies_retrieved: r.total_replies_retrieved,
+                overall_progress: r.overall_progress,
+                video_progress: r.video_progress,
+                comment_progress: r.comment_progress,
+                packaging_progress: r.packaging_progress,
+                archive_validated: r.archive_validated != 0,
             });
         }
     }
@@ -477,7 +570,7 @@ impl WorkerHandle {
     }
 
     async fn refresh_counts(&self, job_id: &str) -> (i64, i64, i64) {
-        let counts: (i64, i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+        let counts: (i64, i64, i64, i64, i64, i64, i64, i64, i64, f64, f64) = sqlx::query_as(
             r#"
             SELECT
                 COUNT(*) AS total,
@@ -488,7 +581,25 @@ impl WorkerHandle {
                 COALESCE(SUM(CASE WHEN comment_status IN ('unavailable', 'disabled') THEN 1 ELSE 0 END), 0) AS c_unavail,
                 COALESCE(SUM(CASE WHEN comment_status = 'failed' THEN 1 ELSE 0 END), 0) AS c_failed,
                 COALESCE(SUM(comment_text_retained), 0) AS c_text,
-                COALESCE(SUM(comment_reply_count), 0) AS c_replies
+                COALESCE(SUM(comment_reply_count), 0) AS c_replies,
+                COALESCE(SUM(CASE status
+                    WHEN 'completed' THEN 1.0
+                    WHEN 'failed' THEN 1.0
+                    WHEN 'encoding' THEN 0.80
+                    WHEN 'downloaded' THEN 0.65
+                    WHEN 'downloading' THEN 0.25
+                    ELSE 0.0
+                END), 0.0) AS video_units,
+                COALESCE(SUM(CASE comment_status
+                    WHEN 'complete' THEN 1.0
+                    WHEN 'partial' THEN 1.0
+                    WHEN 'unavailable' THEN 1.0
+                    WHEN 'disabled' THEN 1.0
+                    WHEN 'failed' THEN 1.0
+                    WHEN 'skipped' THEN 1.0
+                    WHEN 'fetching' THEN 0.35
+                    ELSE 0.0
+                END), 0.0) AS comment_units
             FROM job_videos
             WHERE job_id = ?
             "#,
@@ -496,7 +607,48 @@ impl WorkerHandle {
         .bind(job_id)
         .fetch_one(&self.pool)
         .await
-        .unwrap_or((0, 0, 0, 0, 0, 0, 0, 0, 0));
+        .unwrap_or((0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0));
+
+        let (reported_total, pending_cols): (i64, i64) = sqlx::query_as(
+            r#"
+            SELECT
+                COALESCE(SUM(reported_video_count), 0),
+                COALESCE(SUM(CASE WHEN status NOT IN ('discovered', 'completed', 'failed') THEN 1 ELSE 0 END), 0)
+            FROM job_collections
+            WHERE job_id = ?
+            "#,
+        )
+        .bind(job_id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap_or((0, 0));
+
+        let job_meta: Option<(i64, f64, i64, i64, f64)> = sqlx::query_as(
+            "SELECT include_comments, packaging_progress, archive_ready, archive_validated, overall_progress FROM jobs WHERE id = ?",
+        )
+        .bind(job_id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten();
+
+        let (include_comments, pack_pct, archive_ready, archive_validated, prev_overall) =
+            job_meta.unwrap_or((0, 0.0, 0, 0, 0.0));
+
+        let expected_total = if pending_cols > 0 {
+            reported_total.max(counts.0)
+        } else {
+            counts.0
+        };
+        let breakdown = compute_unified_progress(
+            counts.9,
+            counts.10,
+            expected_total,
+            include_comments != 0,
+            pack_pct / 100.0,
+            archive_ready != 0 && archive_validated != 0,
+            prev_overall,
+        );
 
         let now = Utc::now().to_rfc3339();
         let _ = sqlx::query(
@@ -511,6 +663,9 @@ impl WorkerHandle {
                 comments_failed_videos = ?,
                 total_text_comments = ?,
                 total_replies_retrieved = ?,
+                overall_progress = ?,
+                video_progress = ?,
+                comment_progress = ?,
                 updated_at = ?
             WHERE id = ?
             "#,
@@ -524,6 +679,9 @@ impl WorkerHandle {
         .bind(counts.6)
         .bind(counts.7)
         .bind(counts.8)
+        .bind(breakdown.overall)
+        .bind(breakdown.video)
+        .bind(breakdown.comments)
         .bind(&now)
         .bind(job_id)
         .execute(&self.pool)
@@ -557,160 +715,6 @@ impl WorkerHandle {
             return;
         }
 
-        // Phase 1: Enumerate videos in each selected Collection (skip already discovered on resume)
-        let collections: Vec<(String, String, String, String, String, i64, i64, String)> =
-            sqlx::query_as(
-                r#"
-                SELECT id, collection_id, name, folder_name, collection_url, is_favorites, position, status
-                FROM job_collections
-                WHERE job_id = ?
-                ORDER BY position ASC
-                "#,
-            )
-            .bind(job_id)
-            .fetch_all(&self.pool)
-            .await
-            .unwrap_or_default();
-
-        // Phase 1: Bounded parallel Collection discovery (skip already discovered on resume).
-        // Independent Collections are enumerated concurrently while preserving collection & video ordering.
-        let mut discovery_errors = Vec::new();
-        let pending_cols: Vec<_> = collections
-            .iter()
-            .filter(|(_, _, _, _, _, _, _, col_status)| {
-                col_status != "discovered" && col_status != "completed"
-            })
-            .cloned()
-            .collect();
-        let already_done = collections.len() - pending_cols.len();
-        let total_cols = collections.len();
-
-        if !pending_cols.is_empty() {
-            self.update_job_status(
-                job_id,
-                "discovering",
-                &format!(
-                    "Discovering videos in {} collection(s) in parallel ({already_done}/{total_cols} done)...",
-                    pending_cols.len()
-                ),
-                None,
-                None,
-            )
-            .await;
-
-            let disc_sem = Arc::new(Semaphore::new(self.config.max_concurrent_discovery));
-            let mut disc_set: JoinSet<(String, String, Result<Vec<crate::downloads::ytdlp::CollectionVideoEntry>, String>)> =
-                JoinSet::new();
-
-            for (jc_id, _cid, name, _folder, col_url, _is_fav, _pos, _st) in pending_cols {
-                let sem = disc_sem.clone();
-                let ytdlp_bin = self.config.ytdlp_bin.clone();
-                let tok = cancel.clone();
-                disc_set.spawn(async move {
-                    let permit = tokio::select! {
-                        p = sem.acquire_owned() => p.ok(),
-                        _ = tok.cancelled() => None,
-                    };
-                    if permit.is_none() || tok.is_cancelled() {
-                        return (jc_id, name, Err("Cancelled".to_string()));
-                    }
-                    let res = tokio::select! {
-                        r = enumerate_collection_videos(&ytdlp_bin, &col_url) => r,
-                        _ = tok.cancelled() => Err("Cancelled".to_string()),
-                    };
-                    drop(permit);
-                    (jc_id, name, res)
-                });
-            }
-
-            let mut finished_cols = already_done;
-            while let Some(joined) = disc_set.join_next().await {
-                if self.is_cancelled(job_id, &cancel).await {
-                    disc_set.abort_all();
-                    while disc_set.join_next().await.is_some() {}
-                    self.finish_cancelled(job_id).await;
-                    return;
-                }
-                let Ok((jc_id, name, res)) = joined else {
-                    continue;
-                };
-                finished_cols += 1;
-
-                match res {
-                    Ok(entries) => {
-                        let now = Utc::now().to_rfc3339();
-                        for entry in &entries {
-                            let vid_row_id = uuid::Uuid::new_v4().to_string();
-                            let _ = sqlx::query(
-                                r#"
-                                INSERT INTO job_videos (
-                                    id, job_id, job_collection_id, video_id, source_url, title, uploader,
-                                    position, status, duration_secs, created_at, updated_at
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
-                                "#,
-                            )
-                            .bind(&vid_row_id)
-                            .bind(job_id)
-                            .bind(&jc_id)
-                            .bind(&entry.video_id)
-                            .bind(&entry.source_url)
-                            .bind(&entry.title)
-                            .bind(&entry.uploader)
-                            .bind(entry.position)
-                            .bind(entry.duration_secs)
-                            .bind(&now)
-                            .bind(&now)
-                            .execute(&self.pool)
-                            .await;
-                        }
-                        let _ = sqlx::query(
-                            "UPDATE job_collections SET discovered_video_count = ?, status = 'discovered' WHERE id = ?",
-                        )
-                        .bind(entries.len() as i64)
-                        .bind(&jc_id)
-                        .execute(&self.pool)
-                        .await;
-                        let (total_found, _, _) = self.refresh_counts(job_id).await;
-                        self.update_job_status(
-                            job_id,
-                            "discovering",
-                            &format!(
-                                "Discovered {finished_cols}/{total_cols} collections ({total_found} videos found)..."
-                            ),
-                            Some(&name),
-                            None,
-                        )
-                        .await;
-                    }
-                    Err(e) => {
-                        tracing::warn!("job {job_id} collection '{name}' discovery failed: {e}");
-                        discovery_errors.push(format!("Collection '{name}': {e}"));
-                        let _ = sqlx::query(
-                            "UPDATE job_collections SET status = 'failed' WHERE id = ?",
-                        )
-                        .bind(&jc_id)
-                        .execute(&self.pool)
-                        .await;
-                    }
-                }
-            }
-        }
-
-        let (total_videos, _, _) = self.refresh_counts(job_id).await;
-        if total_videos == 0 {
-            let reason = if discovery_errors.is_empty() {
-                "No downloadable videos were found in the selected Collections.".to_string()
-            } else {
-                format!("Discovery failed: {}", discovery_errors.join(" | "))
-            };
-            self.fail_job(job_id, &reason).await;
-            return;
-        }
-
-        // Phase 2: Decoupled parallel Download -> Compression pipeline.
-        // Every video is submitted into the globally shared DownloadScheduler (max <= 20)
-        // and as soon as each finishes downloading it enters the globally shared
-        // CompressionScheduler (HARD max <= 8 combined GPU+CPU).
         let downloads_dir = match self.storage.job_downloads_dir(&user_id, job_id) {
             Ok(p) => p,
             Err(e) => {
@@ -743,7 +747,28 @@ impl WorkerHandle {
             .await;
         }
 
-        let work_rows: Vec<(String, String, String, String, String, String, i64, String, Option<String>, String)> =
+        // Phase 1 + 2 (Concurrent): Start a shared pipeline JoinSet BEFORE discovery so each
+        // video immediately enters video download/encoding AND comment extraction as soon as
+        // its Collection finishes discovery (without waiting for all other Collections).
+        let collections: Vec<(String, String, String, String, String, i64, i64, String)> =
+            sqlx::query_as(
+                r#"
+                SELECT id, collection_id, name, folder_name, collection_url, is_favorites, position, status
+                FROM job_collections
+                WHERE job_id = ?
+                ORDER BY position ASC
+                "#,
+            )
+            .bind(job_id)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap_or_default();
+
+        let mut pipeline_tasks: JoinSet<()> = JoinSet::new();
+        let mut spawned_any_work = false;
+
+        // Immediately enqueue any already-discovered videos needing video or comment work (resume/recovery path).
+        let existing_work: Vec<(String, String, String, String, String, String, i64, String, Option<String>, String)> =
             sqlx::query_as(
                 r#"
                 SELECT v.id, v.video_id, v.source_url, v.title, c.name, c.folder_name,
@@ -761,63 +786,237 @@ impl WorkerHandle {
             .await
             .unwrap_or_default();
 
-        if !work_rows.is_empty() {
-            let stage_intro = if include_comments {
-                format!(
-                    "Processing {} video(s) across parallel download, comment, & compression pipeline...",
-                    work_rows.len()
-                )
-            } else {
-                format!(
-                    "Processing {} video(s) across parallel download & compression pipeline...",
-                    work_rows.len()
-                )
+        for (row_id, video_id, source_url, title, col_name, folder_name, pos, status, raw_path, comment_status) in existing_work {
+            spawned_any_work = true;
+            let item = VideoWorkItem {
+                row_id,
+                video_id,
+                source_url,
+                title,
+                col_name,
+                folder_name,
+                pos,
+                status,
+                raw_path,
+                comment_status,
             };
-            self.update_job_status(job_id, "downloading", &stage_intro, None, None)
+            let worker = self.clone();
+            let jid = job_id.to_string();
+            let uid = user_id.clone();
+            let dl_dir = downloads_dir.clone();
+            let proc_dir = processed_dir.clone();
+            let cmt_dir = comments_dir.clone();
+            let tok = cancel.clone();
+            pipeline_tasks.spawn(async move {
+                worker
+                    .process_single_video_pipeline(
+                        &jid,
+                        &uid,
+                        item,
+                        &dl_dir,
+                        &proc_dir,
+                        &cmt_dir,
+                        encoding_mode,
+                        max_size_bytes,
+                        include_comments,
+                        avoid_h265,
+                        tok,
+                    )
+                    .await;
+            });
+        }
+
+        let mut discovery_errors = Vec::new();
+        let pending_cols: Vec<_> = collections
+            .iter()
+            .filter(|(_, _, _, _, _, _, _, col_status)| {
+                col_status != "discovered" && col_status != "completed"
+            })
+            .cloned()
+            .collect();
+        let already_done = collections.len() - pending_cols.len();
+        let total_cols = collections.len();
+
+        if !pending_cols.is_empty() {
+            if !spawned_any_work {
+                self.update_job_status(
+                    job_id,
+                    "discovering",
+                    &format!(
+                        "Discovering videos in {} collection(s) in parallel ({already_done}/{total_cols} done)...",
+                        pending_cols.len()
+                    ),
+                    None,
+                    None,
+                )
                 .await;
+            }
 
-            let mut pipeline_tasks: JoinSet<()> = JoinSet::new();
-            for (row_id, video_id, source_url, title, col_name, folder_name, pos, status, raw_path, comment_status) in work_rows {
-                let item = VideoWorkItem {
-                    row_id,
-                    video_id,
-                    source_url,
-                    title,
-                    col_name,
-                    folder_name,
-                    pos,
-                    status,
-                    raw_path,
-                    comment_status,
-                };
-                let worker = self.clone();
-                let jid = job_id.to_string();
-                let uid = user_id.clone();
-                let dl_dir = downloads_dir.clone();
-                let proc_dir = processed_dir.clone();
-                let cmt_dir = comments_dir.clone();
+            let disc_sem = Arc::new(Semaphore::new(self.config.max_concurrent_discovery));
+            let mut disc_set: JoinSet<(String, String, String, Result<Vec<crate::downloads::ytdlp::CollectionVideoEntry>, String>)> =
+                JoinSet::new();
+
+            for (jc_id, _cid, name, folder_name, col_url, _is_fav, _pos, _st) in pending_cols {
+                let sem = disc_sem.clone();
+                let ytdlp_bin = self.config.ytdlp_bin.clone();
                 let tok = cancel.clone();
-
-                pipeline_tasks.spawn(async move {
-                    worker
-                        .process_single_video_pipeline(
-                            &jid,
-                            &uid,
-                            item,
-                            &dl_dir,
-                            &proc_dir,
-                            &cmt_dir,
-                            encoding_mode,
-                            max_size_bytes,
-                            include_comments,
-                            avoid_h265,
-                            tok,
-                        )
-                        .await;
+                disc_set.spawn(async move {
+                    let permit = tokio::select! {
+                        p = sem.acquire_owned() => p.ok(),
+                        _ = tok.cancelled() => None,
+                    };
+                    if permit.is_none() || tok.is_cancelled() {
+                        return (jc_id, name, folder_name, Err("Cancelled".to_string()));
+                    }
+                    let res = tokio::select! {
+                        r = enumerate_collection_videos(&ytdlp_bin, &col_url) => r,
+                        _ = tok.cancelled() => Err("Cancelled".to_string()),
+                    };
+                    drop(permit);
+                    (jc_id, name, folder_name, res)
                 });
             }
 
-            // Wait for every video in this job to settle or cancel
+            let mut finished_cols = already_done;
+            while let Some(joined) = disc_set.join_next().await {
+                if self.is_cancelled(job_id, &cancel).await {
+                    disc_set.abort_all();
+                    pipeline_tasks.abort_all();
+                    while disc_set.join_next().await.is_some() {}
+                    while pipeline_tasks.join_next().await.is_some() {}
+                    self.finish_cancelled(job_id).await;
+                    return;
+                }
+                let Ok((jc_id, name, folder_name, res)) = joined else {
+                    continue;
+                };
+                finished_cols += 1;
+
+                match res {
+                    Ok(entries) => {
+                        let now = Utc::now().to_rfc3339();
+                        let initial_comment_status = if include_comments { "pending" } else { "skipped" };
+                        let mut new_items = Vec::with_capacity(entries.len());
+                        for entry in &entries {
+                            let vid_row_id = uuid::Uuid::new_v4().to_string();
+                            let ins = sqlx::query(
+                                r#"
+                                INSERT INTO job_videos (
+                                    id, job_id, job_collection_id, video_id, source_url, title, uploader,
+                                    position, status, comment_status, duration_secs, created_at, updated_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+                                "#,
+                            )
+                            .bind(&vid_row_id)
+                            .bind(job_id)
+                            .bind(&jc_id)
+                            .bind(&entry.video_id)
+                            .bind(&entry.source_url)
+                            .bind(&entry.title)
+                            .bind(&entry.uploader)
+                            .bind(entry.position)
+                            .bind(initial_comment_status)
+                            .bind(entry.duration_secs)
+                            .bind(&now)
+                            .bind(&now)
+                            .execute(&self.pool)
+                            .await;
+                            if ins.is_ok() {
+                                new_items.push(VideoWorkItem {
+                                    row_id: vid_row_id,
+                                    video_id: entry.video_id.clone(),
+                                    source_url: entry.source_url.clone(),
+                                    title: entry.title.clone(),
+                                    col_name: name.clone(),
+                                    folder_name: folder_name.clone(),
+                                    pos: entry.position,
+                                    status: "pending".to_string(),
+                                    raw_path: None,
+                                    comment_status: initial_comment_status.to_string(),
+                                });
+                            }
+                        }
+                        let _ = sqlx::query(
+                            "UPDATE job_collections SET discovered_video_count = ?, status = 'discovered' WHERE id = ?",
+                        )
+                        .bind(entries.len() as i64)
+                        .bind(&jc_id)
+                        .execute(&self.pool)
+                        .await;
+
+                        // Immediately schedule every discovered video for parallel download/encoding + comments!
+                        for item in new_items {
+                            spawned_any_work = true;
+                            let worker = self.clone();
+                            let jid = job_id.to_string();
+                            let uid = user_id.clone();
+                            let dl_dir = downloads_dir.clone();
+                            let proc_dir = processed_dir.clone();
+                            let cmt_dir = comments_dir.clone();
+                            let tok = cancel.clone();
+                            pipeline_tasks.spawn(async move {
+                                worker
+                                    .process_single_video_pipeline(
+                                        &jid,
+                                        &uid,
+                                        item,
+                                        &dl_dir,
+                                        &proc_dir,
+                                        &cmt_dir,
+                                        encoding_mode,
+                                        max_size_bytes,
+                                        include_comments,
+                                        avoid_h265,
+                                        tok,
+                                    )
+                                    .await;
+                            });
+                        }
+
+                        let (total_found, _, _) = self.refresh_counts(job_id).await;
+                        let next_status = if spawned_any_work { "downloading" } else { "discovering" };
+                        let msg = if include_comments && spawned_any_work {
+                            format!(
+                                "Discovered {finished_cols}/{total_cols} collections ({total_found} videos) — downloading videos & fetching comments in parallel..."
+                            )
+                        } else {
+                            format!(
+                                "Discovered {finished_cols}/{total_cols} collections ({total_found} videos found)..."
+                            )
+                        };
+                        self.update_job_status(job_id, next_status, &msg, Some(&name), None)
+                            .await;
+                    }
+                    Err(e) => {
+                        tracing::warn!("job {job_id} collection '{name}' discovery failed: {e}");
+                        discovery_errors.push(format!("Collection '{name}': {e}"));
+                        let _ = sqlx::query(
+                            "UPDATE job_collections SET status = 'failed' WHERE id = ?",
+                        )
+                        .bind(&jc_id)
+                        .execute(&self.pool)
+                        .await;
+                        self.refresh_counts(job_id).await;
+                    }
+                }
+            }
+        }
+
+        let (total_videos, _, _) = self.refresh_counts(job_id).await;
+        if total_videos == 0 {
+            pipeline_tasks.abort_all();
+            while pipeline_tasks.join_next().await.is_some() {}
+            let reason = if discovery_errors.is_empty() {
+                "No downloadable videos were found in the selected Collections.".to_string()
+            } else {
+                format!("Discovery failed: {}", discovery_errors.join(" | "))
+            };
+            self.fail_job(job_id, &reason).await;
+            return;
+        }
+
+        // Wait for every spawned video & comment pipeline task to finish or cancel
+        if !pipeline_tasks.is_empty() {
             while pipeline_tasks.join_next().await.is_some() {
                 if self.is_cancelled(job_id, &cancel).await {
                     pipeline_tasks.abort_all();
@@ -1013,6 +1212,57 @@ impl WorkerHandle {
         let final_zip = self.storage.job_archive_path(&user_id, job_id).unwrap();
         let offline_dir = self.config.offline_viewer_dir.clone();
 
+        let (pack_tx, mut pack_rx) = tokio::sync::mpsc::unbounded_channel::<(f64, bool)>();
+        let pack_tx_prog = pack_tx.clone();
+        let pack_tx_val = pack_tx.clone();
+        drop(pack_tx);
+
+        let progress_worker = self.clone();
+        let progress_job_id = job_id.to_string();
+        let progress_task = tokio::spawn(async move {
+            while let Some((pct, is_validating)) = pack_rx.recv().await {
+                let clamped_pct = pct.clamp(0.0, if is_validating { 96.0 } else { 92.0 });
+                let now = Utc::now().to_rfc3339();
+                if is_validating {
+                    let _ = sqlx::query(
+                        r#"
+                        UPDATE jobs
+                        SET status = 'validating',
+                            stage_message = 'Validating ZIP archive integrity and manifest...',
+                            packaging_progress = MAX(packaging_progress, ?),
+                            updated_at = ?
+                        WHERE id = ?
+                        "#,
+                    )
+                    .bind(clamped_pct)
+                    .bind(&now)
+                    .bind(&progress_job_id)
+                    .execute(&progress_worker.pool)
+                    .await;
+                } else {
+                    let msg = format!("Packaging ZIP archive ({:.0}%)...", clamped_pct);
+                    let _ = sqlx::query(
+                        r#"
+                        UPDATE jobs
+                        SET status = 'packaging',
+                            stage_message = ?,
+                            packaging_progress = MAX(packaging_progress, ?),
+                            updated_at = ?
+                        WHERE id = ?
+                        "#,
+                    )
+                    .bind(&msg)
+                    .bind(clamped_pct)
+                    .bind(&now)
+                    .bind(&progress_job_id)
+                    .execute(&progress_worker.pool)
+                    .await;
+                }
+                progress_worker.refresh_counts(&progress_job_id).await;
+                progress_worker.emit(&progress_job_id).await;
+            }
+        });
+
         let pack_result = tokio::task::spawn_blocking(move || {
             build_archive_zip(
                 &tmp_zip,
@@ -1021,11 +1271,19 @@ impl WorkerHandle {
                 &manifest,
                 &videos_to_pack,
                 &comments_to_pack,
+                move |p| {
+                    let _ = pack_tx_prog.send((p.fraction() * 92.0, false));
+                },
+                move || {
+                    let _ = pack_tx_val.send((96.0, true));
+                },
             )
         })
         .await
         .map_err(|e| format!("Archive task panicked: {e}"))
         .and_then(|r| r);
+
+        let _ = progress_task.await;
 
         match pack_result {
             Ok(zip_size) => {
@@ -1074,6 +1332,11 @@ impl WorkerHandle {
                         current_video = NULL,
                         archive_size_bytes = ?,
                         archive_ready = 1,
+                        archive_validated = 1,
+                        video_progress = 100.0,
+                        comment_progress = CASE WHEN include_comments != 0 THEN 100.0 ELSE 0.0 END,
+                        packaging_progress = 100.0,
+                        overall_progress = 100.0,
                         error_summary = ?,
                         finished_at = ?,
                         artifacts_expire_at = ?,
@@ -1165,6 +1428,16 @@ impl WorkerHandle {
             return;
         }
 
+        // Acquire a concurrency slot BEFORE marking 'fetching' so queued comments stay 'pending'
+        // in the database and UI counters accurately reflect active comment fetches.
+        let comment_permit = tokio::select! {
+            p = self.comment_video_sem.acquire() => p.ok(),
+            _ = cancel.cancelled() => None,
+        };
+        if comment_permit.is_none() || cancel.is_cancelled() {
+            return;
+        }
+
         let _ = sqlx::query(
             "UPDATE job_videos SET comment_status = 'fetching', updated_at = ? WHERE id = ?",
         )
@@ -1172,6 +1445,7 @@ impl WorkerHandle {
         .bind(&item.row_id)
         .execute(&self.pool)
         .await;
+        self.refresh_counts(job_id).await;
         self.emit(job_id).await;
 
         let options = CommentFetchOptions {
@@ -1191,6 +1465,7 @@ impl WorkerHandle {
             &cancel,
         )
         .await;
+        drop(comment_permit);
 
         if cancel.is_cancelled() && summary.status == CommentStatus::Failed {
             let _ = sqlx::query(
@@ -1572,6 +1847,9 @@ impl WorkerHandle {
                 error_summary = ?,
                 current_collection = NULL,
                 current_video = NULL,
+                archive_ready = 0,
+                archive_validated = 0,
+                overall_progress = MIN(overall_progress, 99.0),
                 finished_at = ?,
                 artifacts_expire_at = ?,
                 artifacts_status = 'available',
@@ -1629,6 +1907,46 @@ mod tests {
             return false;
         };
         !stat.contains(") Z ")
+    }
+
+    #[test]
+    fn unified_progress_weights_with_comments() {
+        let p = compute_unified_progress(5.0, 10.0, 10, true, 0.0, false, 0.0);
+        // 0.5*65 + 1.0*20 + 0*15 = 52.5
+        assert!((p.video - 50.0).abs() < 1e-6);
+        assert!((p.comments - 100.0).abs() < 1e-6);
+        assert!((p.packaging - 0.0).abs() < 1e-6);
+        assert!((p.overall - 52.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn unified_progress_weights_without_comments() {
+        let p = compute_unified_progress(5.0, 0.0, 10, false, 0.5, false, 0.0);
+        // 0.5*82 + 0.5*18 = 50.0
+        assert!((p.video - 50.0).abs() < 1e-6);
+        assert!((p.comments - 0.0).abs() < 1e-6);
+        assert!((p.packaging - 50.0).abs() < 1e-6);
+        assert!((p.overall - 50.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn unified_progress_is_monotonic() {
+        let p = compute_unified_progress(2.0, 2.0, 10, true, 0.0, false, 64.0);
+        assert!((p.overall - 64.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn unified_progress_never_reaches_100_until_validated_and_ready() {
+        let p_pack_done = compute_unified_progress(10.0, 10.0, 10, true, 1.0, false, 98.5);
+        assert!(p_pack_done.overall <= 99.0);
+        assert!((p_pack_done.overall - 99.0).abs() < 1e-6);
+
+        let p_prev_100 = compute_unified_progress(10.0, 10.0, 10, false, 1.0, false, 100.0);
+        assert!(p_prev_100.overall <= 99.0);
+
+        let p_ready = compute_unified_progress(10.0, 10.0, 10, true, 1.0, true, 99.0);
+        assert!((p_ready.overall - 100.0).abs() < 1e-6);
+        assert!((p_ready.packaging - 100.0).abs() < 1e-6);
     }
 
     #[tokio::test]

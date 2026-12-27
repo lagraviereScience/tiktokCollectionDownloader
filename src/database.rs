@@ -170,6 +170,28 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     // existing schema has no active jobs in prod.)
     add_column_if_missing(pool, "jobs", "include_comments", "INTEGER NOT NULL DEFAULT 1").await?;
     add_column_if_missing(pool, "jobs", "avoid_h265", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(pool, "jobs", "overall_progress", "REAL NOT NULL DEFAULT 0.0").await?;
+    add_column_if_missing(pool, "jobs", "video_progress", "REAL NOT NULL DEFAULT 0.0").await?;
+    add_column_if_missing(pool, "jobs", "comment_progress", "REAL NOT NULL DEFAULT 0.0").await?;
+    add_column_if_missing(pool, "jobs", "packaging_progress", "REAL NOT NULL DEFAULT 0.0").await?;
+    add_column_if_missing(pool, "jobs", "archive_validated", "INTEGER NOT NULL DEFAULT 0").await?;
+
+    // Backfill completed existing jobs so their persisted unified progress matches reality
+    let _ = sqlx::query(
+        r#"
+        UPDATE jobs
+        SET overall_progress = 100.0,
+            video_progress = 100.0,
+            comment_progress = CASE WHEN include_comments = 1 THEN 100.0 ELSE 0.0 END,
+            packaging_progress = 100.0,
+            archive_validated = 1
+        WHERE status IN ('completed', 'completed_with_warnings')
+          AND archive_ready = 1
+          AND archive_validated = 0
+        "#,
+    )
+    .execute(pool)
+    .await;
     add_column_if_missing(pool, "jobs", "comments_complete_videos", "INTEGER NOT NULL DEFAULT 0").await?;
     add_column_if_missing(pool, "jobs", "comments_partial_videos", "INTEGER NOT NULL DEFAULT 0").await?;
     add_column_if_missing(pool, "jobs", "comments_unavailable_videos", "INTEGER NOT NULL DEFAULT 0").await?;

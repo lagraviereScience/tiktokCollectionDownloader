@@ -13,13 +13,17 @@
     jobKey?: string;
   } = $props();
 
-  const clamped = $derived(Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 0)));
-  const safeCompleted = $derived(Math.max(0, Math.floor(Number.isFinite(completedVideos) ? completedVideos : 0)));
-
-  const isPackaging = $derived(status === 'packaging');
+  const isPackaging = $derived(status === 'packaging' || status === 'validating');
   const isCompleted = $derived(status === 'completed' || status === 'completed_with_warnings');
   const isStopped = $derived(status === 'failed' || status === 'cancelled');
   const isPushingOut = $derived(isPackaging || isCompleted);
+  const clamped = $derived(
+    isCompleted
+      ? Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 100))
+      : Math.max(0, Math.min(99, Number.isFinite(percent) ? percent : 0))
+  );
+
+  const safeCompleted = $derived(Math.max(0, Math.floor(Number.isFinite(completedVideos) ? completedVideos : 0)));
 
   // During mining, miner advances right from x=126 to x=512 (cart trails behind her on the left).
   // During packaging, she turns around to face the mine entrance and pushes the cart back out to x=166.
@@ -89,7 +93,9 @@
         ? 'state-walking'
         : status === 'packaging'
           ? 'state-packaging'
-          : status === 'completed'
+          : status === 'validating'
+            ? 'state-packaging'
+            : status === 'completed'
             ? 'state-celebrate'
             : status === 'completed_with_warnings'
               ? 'state-celebrate state-warnings'
@@ -111,7 +117,9 @@
             ? 'Swinging hard — refining videos inside the cavern'
             : status === 'packaging'
               ? 'Compressing gold nuggets into your ZIP and pushing the cart out...'
-              : status === 'completed'
+              : status === 'validating'
+                ? 'Checking the ZIP archive integrity before leaving the mine...'
+                : status === 'completed'
                 ? 'Out of the mine! Your ZIP archive is ready to download'
                 : status === 'completed_with_warnings'
                   ? 'Archive ready at the exit (some items were skipped)'
@@ -126,7 +134,7 @@
 <div
   class={`miner-scene ${stateClass}`}
   role="img"
-  aria-label={`${caption} — ${Math.round(clamped)}% video progress, ${safeCompleted} completed video${safeCompleted === 1 ? '' : 's'}`}
+  aria-label={`${caption} — ${Math.round(clamped)}% overall progress, ${safeCompleted} completed video${safeCompleted === 1 ? '' : 's'}`}
 >
   <svg viewBox="0 0 640 150" preserveAspectRatio="xMidYMid meet" class="scene-svg">
     <defs>
@@ -464,7 +472,7 @@
         {/if}
         {safeCompleted}
       </span>
-      <span class="caption-pct">{isPackaging ? 'ZIP' : `${Math.round(clamped)}%`}</span>
+      <span class="caption-pct">{isCompleted ? '100%' : `${Math.min(99, Math.round(clamped))}%`}</span>
     </span>
   </div>
 </div>

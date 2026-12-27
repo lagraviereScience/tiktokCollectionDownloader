@@ -51,6 +51,11 @@ export interface JobSummary {
   total_replies_retrieved: number;
   archive_size_bytes: number | null;
   archive_ready: boolean;
+  archive_validated: boolean;
+  overall_progress: number;
+  video_progress: number;
+  comment_progress: number;
+  packaging_progress: number;
   error_summary: string | null;
   created_at: string;
   updated_at: string;

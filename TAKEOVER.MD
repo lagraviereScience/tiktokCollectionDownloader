@@ -9,25 +9,25 @@ Mandatory stack implemented:
 - Offline viewer: Self-contained HTML/CSS/JS inside every ZIP (zero external network calls)
 - Downloading: `yt-dlp` 2026.12.12 with `curl_cffi` impersonation (`tiktok:collection` extractor)
 - Media processing: `ffmpeg` + `ffprobe` (5.1.9 in container)
-- Deployment: Multi-stage Docker image (`exit-tiktok:0.8.0`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `209`, existing Traefik (`https://tiktok.kouskous.stream`)
+- Deployment: Multi-stage Docker image (`exit-tiktok:0.9.0`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `209`, existing Traefik (`https://tiktok.kouskous.stream`)
 
 ## B. Current project status
-- Overall status: Deployed & live (`exit-tiktok:0.8.0` healthy)
-- Current phase: v0.8.0 3-act miner rig, ZIP packaging transition, striped progress bar, and zero-copy offline drag-and-drop deployed and verified live
-- Main frontend: Implemented, built cleanly (`index-l3pFZX4R.js`), live verified
-- Backend: Unchanged from `0.7.0` (42/42 release unit tests passing; Docker layers reused cleanly)
+- Overall status: Deployed & live (`exit-tiktok:0.9.0` healthy)
+- Current phase: v0.9.0 unified progress tracking, immediate parallel comment/video/discovery execution, atomic ZIP validation, and strict 100% completion invariant deployed and verified live
+- Main frontend: Implemented, built cleanly (`index-C_Tf-L3k.js`), live verified
+- Backend: Updated (`src/database.rs`, `src/archives/zip_builder.rs`, `src/api/jobs.rs`, `src/downloads/worker.rs`); 46/46 release unit tests passing
 - Offline application: Progressive auto-detect attempt + zero-copy directory drag-and-drop (`getAsFileSystemHandle` + recursive `webkitGetAsEntry`) + folder-picker fallback, verified zero external URLs and zero full-video memory buffering
-- Docker deployment: Built locally (`exit-tiktok:0.8.0`, `7a5f70daecfe`, `715MB`), deployed via Portainer (stack `209`), container healthy with RTX 4060 Ti NVENC active
+- Docker deployment: Built locally (`exit-tiktok:0.9.0`, `6b8037b55c5a`, `715.7MB`), deployed via Portainer (stack `209`), container healthy (`e81453d8ed79`) with RTX 4060 Ti NVENC active
 
 ## C. Repository information
 - Repository location: `/home/mrjay/Desktop/apps/myrepo/tiktokCollectionDownloader`
 - Current branch: `main`
 - Remote: `origin` (`git@github.com:lagraviereScience/tiktokCollectionDownloader.git`)
 - Base commit: `d211a67` (`Initial commit`)
-- Previous commits: `fec8dd9`, `a5e9169` (`0.7.0`), `e72952b` (`0.6.0`), `a045ac5` (`0.5.0`), `c4b96c9` (`0.4.0`), `0a3aaf0` (`0.3.1`), `659a095` (`0.3.0`), `11402b3` (`0.2.1`)
+- Previous commits: `ba61b69` (`0.8.0`), `fec8dd9`, `a5e9169` (`0.7.0`), `e72952b` (`0.6.0`), `a045ac5` (`0.5.0`), `c4b96c9` (`0.4.0`), `0a3aaf0` (`0.3.1`), `659a095` (`0.3.0`), `11402b3` (`0.2.1`)
 - Latest pushed commit on `origin/main`: synchronized via permanent `~/.ssh/config` `Host github.com` block
 - Git identity: `JL <noneOfYa@business>` (preserved)
-- Working tree: Clean after committing v0.8.0 changes
+- Working tree: Clean after committing v0.9.0 changes
 
 ## D. Completed work
 - **Backend (`src/`)**:
@@ -68,16 +68,24 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 | Test area | Status | Details |
 |---|---|---|
 | Backend compilation | Passed | `cargo build --release` in Docker builder stage |
-| Backend unit tests | Passed | 42/42 passed via `cargo test --release` in Docker (`exit-tiktok:0.7.0`) |
+| Backend unit tests | Passed | 46/46 passed via `cargo test --release` in Docker (`exit-tiktok:0.9.0`) |
 | Frontend build | Passed | `npm run build` in `node:22-alpine` |
 | Encoding tests | Passed | Unit tests + live FFmpeg portrait test (`normal` & `aggressive`) |
 | Download integration | Partial | Live discovery of 14 Collections verified via API & `yt-dlp --flat-playlist`; full multi-video ZIP download job not yet executed end-to-end |
 | Offline app | Partial | Static audit confirmed zero external URLs; interactive browser `file://` walkthrough not yet run |
 | Security checks | Passed | SSRF blocked (`400`), short password rejected (`400`), 6-char simple password accepted (`201`), HTTP-only cookie verified, `cap_drop: ALL`, non-root user `1000:1000` |
-| Docker build | Passed | `exit-tiktok:0.8.0` (`7a5f70daecfe`, `715MB`) |
+| Docker build | Passed | `exit-tiktok:0.9.0` (`6b8037b55c5a`, `715.7MB`) |
 | Portainer deployment | Passed | Stack `209` (`exit-tiktok`), container `Up (healthy)`, `/api/health` returns `{"database":true,"service":"exit-tiktok","status":"ok"}` |
 
 ## J. Known bugs and blockers
+- **0.9.0 shipped (2026-12-27)**:
+  - **Immediate 3-workstream concurrency (`src/downloads/worker.rs`)**: `pipeline_tasks: JoinSet<()>` now starts *before* Collection discovery. As soon as each Collection finishes discovery (and immediately for already-discovered rows on crash recovery), every video spawns `tokio::join!(video_fut, comment_fut)` so downloads, optional compression, and comment/reply extraction overlap from the first discovered Collection.
+  - **Accurate active comment counter**: added `comment_video_sem: Arc<Semaphore>` (`MAX_CONCURRENT_COMMENTS`) acquired *before* marking `comment_status = 'fetching'`, leaving queued rows accurately as `'pending'`.
+  - **Unified monotonic progress (`compute_unified_progress()` + `src/database.rs` + `src/api/jobs.rs`)**: added `overall_progress`, `video_progress`, `comment_progress`, `packaging_progress`, and `archive_validated` on `jobs` (plus `JobEvent` and `JobSummary`). Weighted `65% / 20% / 15%` with comments enabled (`82% / 18%` without). Switches denominator from `reported_total.max(discovered_total)` during discovery to `discovered_total` once all Collections complete discovery.
+  - **Atomic ZIP progress & integrity validation (`src/archives/zip_builder.rs`)**: `build_archive_zip()` streams throttled byte progress (`0..92%`), transitions the job to `'validating'` (`96%`), reopens `archive.zip.part` to validate non-zero size, central directory, valid JSON `manifest.json`, `index.html`, and every video & comment entry before atomic rename, deleting the temp file on any error. `overall_progress` is strictly clamped `<= 99.0` until `archive_ready = 1 AND archive_validated = 1`, and `GET /api/jobs/:id/archive` requires both flags.
+  - **Recovery & retention**: `recover_interrupted_jobs()` recovers `'validating'` jobs too, removes orphaned `archive.zip.part`, clears `archive_ready`/`archive_validated`, and resets `packaging_progress = 0`. `retention.rs` excludes `'validating'` automatically.
+  - **Frontend (`JobProgress.svelte`, `MinerProgress.svelte`, `JobHistory.svelte`, `types.ts`, `format.ts`)**: switched from video-only percent to backend-authoritative `overallPercent` (never displays `100%` until validated & complete), added compact Videos/Comments/ZIP breakdown chips, animated striped bar during `packaging` & `validating`, honest packaging banner adapted to `include_comments`, miner pushing ZIP icon through `validating` too, and download link gated on `archive_ready && archive_validated`.
+  - **Fixed `sqlx::FromRow` arity limit**: replaced the 18-column tuple in `emit()` with a clean `JobEventRow` struct.
 - **0.8.0 shipped (2026-12-27)**:
   - **Articulated 3-act miner rig (`MinerProgress.svelte`)**: fixed the SVG `transform` + CSS `transform-origin` bug that detached the arm/pickaxe by wrapping every rotating joint (`torso`, `head`, `upper-arm`, `forearm`, `wrist`, `back-arm`, `legs`, `wheels`) in an outer `<g transform="translate(x,y)">` with an inner rotating `<g>` at `(0,0)`. The pickaxe shaft passes straight through the gripping fist center rendered over the shaft.
   - **Packaging exit & gold-to-ZIP morph (`MinerProgress.svelte`)**: on backend `status === 'packaging'`, pickaxe tucks behind the backpack, miner flips smoothly left to grip the cart push bar, leans forward, walks with reverse-spinning spoked wheels, and pushes the cart back to the sunlit `EXIT` arch (`x=168`). Simultaneously all accumulated gold nuggets glow, converge to cart center, shrink/merge, and reveal ONE green ZIP icon with zipper detail (preserving real `completed_videos` count). Celebrates at `x=152` on `completed` (green check) or `completed_with_warnings` (amber `!`).
@@ -122,7 +130,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 
 ## K. Deployment status
 - Dockerfile: Exists (`Dockerfile`)
-- Local image: Built (`exit-tiktok:0.8.0`, `7a5f70daecfe`, `715MB`)
+- Local image: Built (`exit-tiktok:0.9.0`, `6b8037b55c5a`, `715.7MB`)
 - Compose file: Exists (`docker-compose.yml`, `pull_policy: never`, no `build:` directive)
 - Portainer stack: Created (`209`, name `exit-tiktok`, endpoint `6`)
 - Traefik: Configured via labels on existing `traefik_public` network (Traefik stack `7` modified 2026-12-23: ACME challenge type only)
@@ -150,7 +158,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 
 ## O. Handoff metadata
 - Date: 2026-12-27
-- Reason: v0.8.0 miner articulation, ZIP packaging transition, striped progress bar, and zero-copy offline drag-and-drop built, deployed via Portainer stack `209`, verified live, committed, and pushed via permanent SSH config
+- Reason: v0.9.0 unified progress tracking, immediate parallel comment/video pipeline, atomic ZIP validation, and strict 100% completion invariant built, deployed via Portainer stack `209`, verified live, committed, and pushed via permanent SSH config
 - Credit status: Numerical credit balance not exposed by environment
 - Branch: `main`
 - Working tree: Clean and synchronized with `origin/main`

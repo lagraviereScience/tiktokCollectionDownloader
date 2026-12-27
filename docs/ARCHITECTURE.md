@@ -33,22 +33,40 @@ stateDiagram-v2
     downloading --> encoding
     encoding --> downloading
     encoding --> packaging
-    packaging --> completed
-    packaging --> completed_with_warnings
+    packaging --> validating
+    validating --> completed
+    validating --> completed_with_warnings
     discovering --> failed
     downloading --> failed
     encoding --> failed
     packaging --> failed
+    validating --> failed
     queued --> cancelled
     discovering --> cancelled
     downloading --> cancelled
     encoding --> cancelled
 ```
 
-On container startup, `recover_interrupted_jobs()` resets any job in `discovering`, `downloading`, `encoding`, or `packaging` back to `queued` and resets in-flight videos:
+On container startup, `recover_interrupted_jobs()` resets any job in `discovering`, `downloading`, `encoding`, `packaging`, or `validating` back to `queued`, removes any orphaned `archive.zip.part`, clears `archive_ready`/`archive_validated`, resets `packaging_progress = 0`, and resets in-flight videos:
 - Videos interrupted while `encoding` that still have their persisted `raw_path` on disk revert to `downloaded` and jump straight into the compression queue without re-downloading.
 - Videos interrupted mid-`downloading` revert to `pending`.
+- Videos interrupted mid-`fetching` comments revert to `pending`.
 - Completed videos remain `completed` so work is never duplicated.
+
+## Unified Progress Tracking, Immediate Parallel Start & ZIP Validation (v0.9.0)
+- **3 immediate concurrent workstreams (`src/downloads/worker.rs`)**: `pipeline_tasks: JoinSet<()>` is created *before* Collection discovery begins. As each Collection finishes discovery (and on crash recovery for already-discovered rows), every video is spawned immediately into `tokio::join!(video_fut, comment_fut)` so downloads, compression, and comment/reply extraction overlap from the very first discovered Collection.
+- **Accurate active comment counter**: `WorkerHandle` holds a bounded `comment_video_sem: Arc<Semaphore>` (`MAX_CONCURRENT_COMMENTS`) acquired *before* marking `job_videos.comment_status = 'fetching'`, keeping queued videos accurately counted as `'pending'`.
+- **Weighted monotonic progress model (`compute_unified_progress()`)**:
+  - Persisted on `jobs`: `overall_progress`, `video_progress`, `comment_progress`, `packaging_progress`, `archive_validated`.
+  - Weights: **65% videos / 20% comments / 15% ZIP packaging & validation** when comments are enabled; **82% videos / 18% ZIP packaging & validation** when disabled.
+  - Per-video weights: `pending=0`, `downloading=0.25`, `downloaded=0.65`, `encoding=0.80`, `completed/failed=1.0`.
+  - Per-comment weights: `pending=0`, `fetching=0.35`, terminal (`complete`/`partial`/`unavailable`/`disabled`/`failed`/`skipped`)=`1.0`.
+  - Uses `reported_total.max(discovered_total)` while Collections are still discovering so progress never jumps backwards, then switches to `discovered_total` once all Collections finish discovery.
+- **Strict 100% completion invariant & atomic ZIP validation (`src/archives/zip_builder.rs`)**:
+  - `build_archive_zip()` reports real byte-stream progress (`0..92%`) via throttled callback, then transitions the job to `status = 'validating'` (`packaging_progress = 96%`).
+  - `validate_archive_zip()` reopens `archive.zip.part` and verifies non-zero size, readable central directory, valid JSON `manifest.json`, presence of `index.html`, and presence of every referenced video and comment entry before atomically renaming to `archive.zip`. Any failure deletes the temporary file.
+  - `overall_progress` is strictly clamped `<= 99.0` unless `archive_ready = 1 AND archive_validated = 1`, and `GET /api/jobs/:id/archive` requires both flags.
+  - Retention cleanup (`src/retention.rs`) excludes `'validating'` automatically because it only cleans explicit terminal statuses.
 
 ## 3-Act Miner Rig, Packaging Transition & Zero-Copy Offline Drop (v0.8.0)
 - **Articulated SVG Miner (`MinerProgress.svelte`)**: fixed the SVG `transform` + CSS `transform-origin` bug by wrapping every rotating joint (`torso`, `head`, `upper-arm`, `forearm`, `wrist`, `back-arm`, `legs`, `wheels`) in an outer `<g transform="translate(x,y)">` with an inner rotating `<g>` at `(0,0)`. The pickaxe shaft passes directly through the gripping fist center drawn on top of the shaft.

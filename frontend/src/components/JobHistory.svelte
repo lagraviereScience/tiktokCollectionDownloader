@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api';
-  import { formatBytes, formatDate, formatTimeRemaining, isArchiveExpired, statusBadgeClass, statusLabel } from '../lib/format';
+  import { formatBytes, formatDate, formatTimeRemaining, isArchiveExpired, isTerminalStatus, statusBadgeClass, statusLabel } from '../lib/format';
   import type { JobSummary } from '../lib/types';
 
   let { onSelectJob }: { onSelectJob: (id: string) => void } = $props();
@@ -57,7 +57,11 @@
               {/if}
             </div>
             <div class="meta tabular">
-              {formatDate(job.created_at)} · {job.total_collections} collection{job.total_collections === 1 ? '' : 's'} · {job.completed_videos}/{job.total_videos} videos
+              {formatDate(job.created_at)}
+              {#if !isTerminalStatus(job.status)}
+                · {Math.min(99, Math.round(job.overall_progress || 0))}%
+              {/if}
+              · {job.total_collections} collection{job.total_collections === 1 ? '' : 's'} · {job.completed_videos}/{job.total_videos} videos
               {#if job.include_comments}
                 · {job.total_text_comments.toLocaleString()} comment{job.total_text_comments === 1 ? '' : 's'}
                 {#if job.comments_partial_videos > 0}
@@ -81,7 +85,7 @@
             </div>
           </div>
           <div class="row-actions">
-            {#if job.archive_ready && !isArchiveExpired(job)}
+            {#if job.archive_ready && job.archive_validated && !isArchiveExpired(job)}
               <a class="btn btn-primary" href={`/api/jobs/${encodeURIComponent(job.id)}/archive`} onclick={(e) => e.stopPropagation()} download>
                 ZIP
               </a>

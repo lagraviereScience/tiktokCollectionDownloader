@@ -7,7 +7,7 @@ Self-hosted web application that lets users archive selected public TikTok Colle
 - **Simple accounts** — login + password only (6–255 characters, no complexity rules, Argon2id hashing, HTTP-only session cookies, CSRF origin verification, rate limiting).
 - **Real public Collection discovery** — discovers public Collections via TikTok profile metadata (`__UNIVERSAL_DATA_FOR_REHYDRATION__`) and `/api/user/collection_list/`, then enumerates and downloads videos using `yt-dlp`'s `tiktok:collection` extractor. No headless Chromium or personal TikTok login required.
 - **Encoding profiles, H.264 compatibility mode & hard per-video size limit** — `Original (no compression)` default, `As is`, `Normal`, and `Aggressive` modes, optional **Avoid H.265 (maximum compatibility)** (prefers H.264/AVC and converts HEVC/non-H.264 to H.264 `yuv420p` preserving full resolution and aspect ratio), plus an optional hard per-video ceiling in decimal MB (`1 MB = 1,000,000 bytes`) enforced via FFprobe + audio-priority encoding + byte-size verification.
-- **Persistent asynchronous jobs, 3-act miner animation & ZIP transition** — SQLite-backed worker queue that continues after closing the browser and recovers automatically after restarts. Live SSE progress drives an articulated girl miner rig (locked shoulder→elbow→wrist→pickaxe grip, overhead digging swing, sparks/dust), explicit striped ZIP packaging state, gold-nugget-to-ZIP morph, and cart-pushing mine exit.
+- **Persistent asynchronous jobs, unified progress & 3-act miner animation** — SQLite-backed worker queue that starts downloading videos and fetching comments as soon as each Collection is discovered (without waiting for all Collections). Unified monotonic progress covers video processing, comment extraction/replies, and ZIP packaging/validation — never reaching `100%` until the final ZIP is written, reopened, validated, and atomically published. Live SSE progress drives an articulated girl miner rig, striped ZIP packaging bar, gold-nugget-to-ZIP morph, and cart-pushing mine exit.
 - **Built-in Help & Free Software credits** — top-right **Help** guide and footer **This Was Made Possible With Free Software** page with verified official project links and licenses.
 - **Streaming ZIP archives** — per-Collection folders, sanitized unique filenames, `manifest.json`, and HTTP Range-capable downloads (`206 Partial Content`).
 - **Text comments & replies archiving (enabled by default)** — preserves publicly accessible text comments and nested replies from arbitrary public TikTok videos alongside the videos using a modular pure-Rust `CommentProvider` (`src/comments/`), bounded global `CommentScheduler`, cursor pagination, text-only filtering (omitting image/GIF/sticker attachments and profile pictures), atomic `comments/<video_id>.json` storage, and strict failure isolation so comment errors never fail video downloads.
@@ -37,7 +37,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` mounted at
 
 ```bash
 # Build local production image (runs Rust unit tests in builder stage)
-docker build -t exit-tiktok:0.8.0 .
+docker build -t exit-tiktok:0.9.0 .
 
 # Deploy via Portainer using docker-compose.yml (pull_policy: never, no build directive)
 ```
