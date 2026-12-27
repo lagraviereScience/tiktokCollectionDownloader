@@ -26,6 +26,8 @@
     renderedRootCount: COMMENTS_PAGE_SIZE,
     commentQuery: "",
     loadSeq: 0,
+    archiveLoadSeq: 0,
+    autoFetchBase: null,
   };
 
   // Elements
@@ -43,7 +45,10 @@
 
   const pickDirApiBtn = $("pickDirApiBtn");
   const dirInputFallback = $("dirInputFallback");
+  const dropZone = $("dropZone");
+  const dropStatus = $("dropStatus");
   const welcomeError = $("welcomeError");
+  const archiveNotice = $("archiveNotice");
 
   const archiveTitle = $("archiveTitle");
   const archiveSubtitle = $("archiveSubtitle");
@@ -161,35 +166,124 @@
   }
 
   function normalizePath(p) {
-    return p.replace(/\\/g, "/").replace(/^\/+/, "");
+    return String(p || "").replace(/\\/g, "/").replace(/^\/+/, "");
   }
 
-  // Folder loading via File System Access API
+  function setDropStatus(msg) {
+    if (!dropStatus) return;
+    if (!msg) {
+      dropStatus.textContent = "";
+      dropStatus.classList.add("hidden");
+    } else {
+      dropStatus.textContent = msg;
+      dropStatus.classList.remove("hidden");
+    }
+  }
+
+  function setArchiveNotice(msg) {
+    if (!archiveNotice) return;
+    if (!msg) {
+      archiveNotice.textContent = "";
+      archiveNotice.classList.add("hidden");
+    } else {
+      archiveNotice.textContent = msg;
+      archiveNotice.classList.remove("hidden");
+    }
+  }
+
+  function resetLoadedArchive() {
+    closePlayer();
+    state.commentsCache.clear();
+    state.currentCommentArchive = null;
+    state.currentCommentMeta = null;
+    state.fileMap = new Map();
+    state.manifest = null;
+    state.currentCollection = null;
+    state.autoFetchBase = null;
+    setArchiveNotice("");
+  }
+
+  const VIDEO_EXT_RE = /\.(mp4|m4v|webm|mov|m4a|mp3)$/i;
+
+  // Folder loading via File System Access API (zero-copy handle references only)
   if (typeof window.showDirectoryPicker !== "function") {
     pickDirApiBtn.classList.add("hidden");
   }
 
-  async function scanDirectoryHandle(dirHandle, prefix, map) {
+  async function scanDirectoryHandle(dirHandle, prefix, map, mySeq) {
     for await (const [name, handle] of dirHandle.entries()) {
+      if (mySeq !== state.archiveLoadSeq) return;
       const rel = prefix ? `${prefix}/${name}` : name;
       if (handle.kind === "file") {
         map.set(normalizePath(rel), handle);
       } else if (handle.kind === "directory") {
-        await scanDirectoryHandle(handle, rel, map);
+        await scanDirectoryHandle(handle, rel, map, mySeq);
       }
     }
   }
 
+  // Legacy File and Directory Entries API traversal (Firefox / Safari / Chromium fallback).
+  // IMPORTANT: readEntries() must be called repeatedly until it returns an empty array.
+  function readAllDirectoryEntries(reader) {
+    return new Promise((resolve, reject) => {
+      const collected = [];
+      function readBatch() {
+        reader.readEntries(
+          (entries) => {
+            if (!entries || entries.length === 0) {
+              resolve(collected);
+            } else {
+              for (const entry of entries) collected.push(entry);
+              readBatch();
+            }
+          },
+          (err) => reject(err)
+        );
+      }
+      readBatch();
+    });
+  }
+
+  async function scanDirectoryEntry(dirEntry, prefix, map, mySeq) {
+    if (mySeq !== state.archiveLoadSeq) return;
+    const reader = dirEntry.createReader();
+    const entries = await readAllDirectoryEntries(reader);
+    for (const entry of entries) {
+      if (mySeq !== state.archiveLoadSeq) return;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isFile) {
+        map.set(normalizePath(rel), entry);
+      } else if (entry.isDirectory) {
+        await scanDirectoryEntry(entry, rel, map, mySeq);
+      }
+    }
+  }
+
+  async function getFileFromEntry(entry) {
+    if (!entry) return null;
+    if (entry instanceof File) return entry;
+    if (typeof entry.getFile === "function") return await entry.getFile();
+    if (typeof entry.file === "function") {
+      return await new Promise((resolve, reject) => entry.file(resolve, reject));
+    }
+    return null;
+  }
+
   pickDirApiBtn.addEventListener("click", async () => {
     clearError();
+    const mySeq = ++state.archiveLoadSeq;
     try {
       const dirHandle = await window.showDirectoryPicker({ mode: "read" });
+      setDropStatus("Indexing archive folder (no files copied)...");
       const map = new Map();
-      await scanDirectoryHandle(dirHandle, "", map);
-      await loadArchiveFromMap(map);
+      await scanDirectoryHandle(dirHandle, "", map, mySeq);
+      if (mySeq !== state.archiveLoadSeq) return;
+      setDropStatus("");
+      await loadArchiveFromMap(map, mySeq);
     } catch (err) {
+      setDropStatus("");
       if (err && err.name === "AbortError") return;
-      showError("Could not read that folder. Try choosing the extracted archive folder using compatibility mode.");
+      showError("Could not read that folder. Try dragging the extracted archive folder above or using compatibility mode.");
     }
   });
 
@@ -197,27 +291,158 @@
     clearError();
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
+    const mySeq = ++state.archiveLoadSeq;
     const map = new Map();
     for (const file of files) {
       const rel = normalizePath(file.webkitRelativePath || file.name);
-      // Strip top-level folder name so manifest.json resolves consistently
       const slash = rel.indexOf("/");
       const trimmed = slash !== -1 ? rel.slice(slash + 1) : rel;
       map.set(trimmed, file);
       map.set(rel, file);
     }
-    await loadArchiveFromMap(map);
+    await loadArchiveFromMap(map, mySeq);
     dirInputFallback.value = "";
   });
 
-  async function getFileFromEntry(entry) {
-    if (!entry) return null;
-    if (entry instanceof File) return entry;
-    if (typeof entry.getFile === "function") return await entry.getFile();
-    return null;
+  // Zero-copy Drag-and-Drop directory handling (works on welcome screen & when switching archives)
+  let dragDepth = 0;
+  function handleDragEnter(e) {
+    e.preventDefault();
+    dragDepth += 1;
+    if (dropZone) dropZone.classList.add("is-dragover");
+  }
+  function handleDragOver(e) {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    if (dropZone) dropZone.classList.add("is-dragover");
+  }
+  function handleDragLeave(e) {
+    e.preventDefault();
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0 && dropZone) dropZone.classList.remove("is-dragover");
   }
 
-  async function loadArchiveFromMap(map) {
+  async function handleArchiveDrop(e) {
+    e.preventDefault();
+    dragDepth = 0;
+    if (dropZone) dropZone.classList.remove("is-dragover");
+    clearError();
+
+    const items = Array.from((e.dataTransfer && e.dataTransfer.items) || []);
+    if (!items.length) {
+      showError("No folder was detected in that drop. Drop the extracted Exit-TikTok-Archive folder.");
+      return;
+    }
+
+    const mySeq = ++state.archiveLoadSeq;
+    setDropStatus("Opening dropped folder (read-only, no files copied)...");
+    const map = new Map();
+
+    try {
+      // Method 2A: Modern File System Access handle (Chrome / Edge)
+      const first = items[0];
+      if (typeof first.getAsFileSystemHandle === "function") {
+        const handle = await first.getAsFileSystemHandle();
+        if (mySeq !== state.archiveLoadSeq) return;
+        if (!handle || handle.kind !== "directory") {
+          setDropStatus("");
+          showError("Please drop the extracted archive folder (not a ZIP file or single video).");
+          return;
+        }
+        await scanDirectoryHandle(handle, "", map, mySeq);
+        if (mySeq !== state.archiveLoadSeq) return;
+        setDropStatus("");
+        await loadArchiveFromMap(map, mySeq, handle.name || "");
+        return;
+      }
+
+      // Method 2B: File & Directory Entries API (Firefox / Safari / fallback)
+      if (typeof first.webkitGetAsEntry === "function") {
+        const entry = first.webkitGetAsEntry();
+        if (!entry || !entry.isDirectory) {
+          setDropStatus("");
+          showError("Please drop the extracted archive folder (not a ZIP file or single video).");
+          return;
+        }
+        await scanDirectoryEntry(entry, "", map, mySeq);
+        if (mySeq !== state.archiveLoadSeq) return;
+        setDropStatus("");
+        await loadArchiveFromMap(map, mySeq, entry.name || "");
+        return;
+      }
+
+      setDropStatus("");
+      showError("Your browser does not support folder drag-and-drop. Use the folder selection button below.");
+    } catch (_) {
+      if (mySeq !== state.archiveLoadSeq) return;
+      setDropStatus("");
+      showError("Could not read the dropped folder. Please check permissions or use the folder selection button below.");
+    }
+  }
+
+  document.addEventListener("dragenter", handleDragEnter);
+  document.addEventListener("dragover", handleDragOver);
+  document.addEventListener("dragleave", handleDragLeave);
+  document.addEventListener("drop", handleArchiveDrop);
+
+  function buildFallbackManifestFromCollectionsFolder(map, rootFolderName) {
+    const byCol = new Map();
+    for (const key of map.keys()) {
+      const parts = key.split("/");
+      if (parts.length < 2) continue;
+      const filename = parts[parts.length - 1];
+      if (!VIDEO_EXT_RE.test(filename)) continue;
+      const colName = parts.length >= 2 ? parts[0] : "Collection";
+      if (!byCol.has(colName)) byCol.set(colName, []);
+      byCol.get(colName).push({ key, filename });
+    }
+    if (byCol.size === 0) return null;
+
+    const collections = [];
+    let totalVideos = 0;
+    let cPos = 0;
+    for (const [name, items] of byCol.entries()) {
+      cPos += 1;
+      items.sort((a, b) => a.filename.localeCompare(b.filename));
+      const videos = items.map((it, idx) => ({
+        id: `${cPos}-${idx + 1}`,
+        filename: it.filename,
+        relative_path: it.key,
+        title: it.filename.replace(VIDEO_EXT_RE, ""),
+        uploader: null,
+        position: idx + 1,
+        duration_secs: null,
+        resolution: null,
+        file_size_bytes: 0,
+        codecs: null,
+        comments: null,
+      }));
+      totalVideos += videos.length;
+      collections.push({
+        id: String(cPos),
+        name,
+        folder_name: name,
+        is_favorites: name.toLowerCase() === "favorites",
+        position: cPos,
+        video_count: videos.length,
+        videos,
+      });
+    }
+
+    return {
+      app: "Exit TikTok",
+      schema_version: 0,
+      profile_username: rootFolderName || "",
+      encoding_mode: "unknown",
+      comments_included: false,
+      total_collections: collections.length,
+      total_videos: totalVideos,
+      total_text_comments: 0,
+      collections,
+    };
+  }
+
+  async function loadArchiveFromMap(map, mySeq, droppedFolderName) {
     // Find manifest.json at root or one folder deep
     let manifestKey = null;
     let basePrefix = "";
@@ -230,7 +455,23 @@
     }
 
     if (!manifestKey) {
-      showError("manifest.json was not found in the selected folder. Please select the extracted Exit-TikTok-Archive folder.");
+      // Optional convenience: support dropping the `collections/` directory directly
+      const fallback = buildFallbackManifestFromCollectionsFolder(map, droppedFolderName);
+      if (fallback) {
+        resetLoadedArchive();
+        state.manifest = fallback;
+        state.fileMap = map;
+        setArchiveNotice(
+          "Loaded directly from a collections folder without manifest.json. Metadata, codecs, and archived comments are unavailable — drop the full Exit-TikTok-Archive folder for full details."
+        );
+        renderCollections();
+        showView("collections");
+        changeFolderBtn.classList.remove("hidden");
+        return;
+      }
+      showError(
+        "This doesn't look like an Exit TikTok archive. Please drop the extracted archive folder containing manifest.json and collections/."
+      );
       return;
     }
 
@@ -240,6 +481,7 @@
     let manifest;
     try {
       const file = await getFileFromEntry(map.get(manifestKey));
+      if (mySeq !== state.archiveLoadSeq) return;
       const text = await file.text();
       manifest = JSON.parse(text);
     } catch (_) {
@@ -252,7 +494,6 @@
       return;
     }
 
-    // Re-key map relative to manifest.json location
     const normalizedMap = new Map();
     for (const [k, v] of map.entries()) {
       if (basePrefix && k.startsWith(basePrefix)) {
@@ -262,11 +503,35 @@
       }
     }
 
+    resetLoadedArchive();
     state.manifest = manifest;
     state.fileMap = normalizedMap;
     renderCollections();
     showView("collections");
     changeFolderBtn.classList.remove("hidden");
+  }
+
+  // Method 1: Attempt automatic same-directory manifest discovery where browser security permits.
+  // On standard file:// documents in Firefox/Chrome/Edge, opaque-origin rules reject fetch('./manifest.json')
+  // and this cleanly leaves the drag-and-drop welcome screen ready without scary errors.
+  async function tryAutoLoadManifest() {
+    if (window.location.protocol === "file:") {
+      // Still try silently in case the browser allows relative file reads
+    }
+    try {
+      const resp = await fetch("./manifest.json", { cache: "no-store" });
+      if (!resp.ok) return;
+      const manifest = await resp.json();
+      if (!manifest || !Array.isArray(manifest.collections)) return;
+      resetLoadedArchive();
+      state.autoFetchBase = "./";
+      state.manifest = manifest;
+      renderCollections();
+      showView("collections");
+      changeFolderBtn.classList.remove("hidden");
+    } catch (_) {
+      // Expected under browser file:// security restrictions; user can drag-and-drop the folder.
+    }
   }
 
   function showView(view) {
@@ -567,17 +832,22 @@
     loadCommentsForVideo(v, mySeq);
 
     const rel = normalizePath(v.relative_path || "");
-    const entry = state.fileMap.get(rel);
-    if (!entry) {
-      showPlaybackError(v, "Video file was not found in the selected archive folder.");
-      return;
+    let url = null;
+    if (state.autoFetchBase) {
+      url = state.autoFetchBase + rel.split("/").map(encodeURIComponent).join("/");
+      videoEl.src = url;
+    } else {
+      const entry = state.fileMap.get(rel);
+      if (!entry) {
+        showPlaybackError(v, "Video file was not found in the selected archive folder.");
+        return;
+      }
+      const file = await getFileFromEntry(entry);
+      if (!file || mySeq !== state.loadSeq) return;
+      url = URL.createObjectURL(file);
+      state.activeObjectUrl = url;
+      videoEl.src = url;
     }
-
-    const file = await getFileFromEntry(entry);
-    if (!file || mySeq !== state.loadSeq) return;
-    const url = URL.createObjectURL(file);
-    state.activeObjectUrl = url;
-    videoEl.src = url;
     videoEl.volume = Number(volumeBar.value);
     try {
       await videoEl.play();
@@ -681,16 +951,22 @@
 
     renderEmptyCommentMessage("Loading archived comments...");
     const rel = normalizePath(meta.path);
-    const entry = state.fileMap.get(rel);
-    if (!entry) {
-      setStatusBadge("Missing file", "cmt-status-failed");
-      renderEmptyCommentMessage("The comments file referenced by manifest.json was not found in the extracted folder.");
-      return;
-    }
-
     try {
-      const file = await getFileFromEntry(entry);
-      const text = await file.text();
+      let text;
+      if (state.autoFetchBase) {
+        const resp = await fetch(state.autoFetchBase + rel.split("/").map(encodeURIComponent).join("/"), { cache: "no-store" });
+        if (!resp.ok) throw new Error("missing");
+        text = await resp.text();
+      } else {
+        const entry = state.fileMap.get(rel);
+        if (!entry) {
+          setStatusBadge("Missing file", "cmt-status-failed");
+          renderEmptyCommentMessage("The comments file referenced by manifest.json was not found in the extracted folder.");
+          return;
+        }
+        const file = await getFileFromEntry(entry);
+        text = await file.text();
+      }
       const parsed = JSON.parse(text);
       if (seq !== state.loadSeq) return;
       cacheSet(video.id, parsed);
@@ -1103,4 +1379,7 @@
       toggleFullscreen();
     }
   });
+
+  // Attempt safe automatic loading where browser security permits.
+  tryAutoLoadManifest();
 })();

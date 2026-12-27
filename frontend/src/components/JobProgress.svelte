@@ -166,7 +166,28 @@
         </div>
       {/if}
 
-      {#if !isTerminalStatus(detail.status)}
+      {#if detail.status === 'packaging'}
+        <div class="bg-notice packaging-notice mt" role="status">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+            <path d="m3.3 7 8.7 5 8.7-5" />
+            <path d="M12 22V12" />
+          </svg>
+          <span>
+            <strong>All videos are ready!</strong> We're now preparing your ZIP archive. You can leave this page while we finish packaging everything.
+          </span>
+        </div>
+      {:else if detail.status === 'completed' && detail.archive_ready && !isArchiveExpired(detail)}
+        <div class="bg-notice mt" role="status">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+            <polyline points="22 4 12 14.01 9 11.01" />
+          </svg>
+          <span>
+            <strong>Your archive is ready!</strong> Your Collections are now safely packaged.
+          </span>
+        </div>
+      {:else if !isTerminalStatus(detail.status)}
         <div class="bg-notice mt" role="status">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
@@ -186,14 +207,30 @@
         jobKey={detail.id}
       />
 
-      <p class="stage">{detail.stage_message}</p>
+      <p class="stage">{detail.status === 'packaging' ? 'Preparing your ZIP archive...' : detail.stage_message}</p>
 
-      <div class="progress-track" role="progressbar" aria-valuenow={percent} aria-valuemin="0" aria-valuemax="100">
-        <div class="progress-fill" style={`width: ${percent}%`}></div>
+      <div
+        class="progress-track"
+        role="progressbar"
+        aria-label={detail.status === 'packaging' ? 'Preparing ZIP archive' : 'Video processing progress'}
+        aria-valuenow={detail.status === 'packaging' ? undefined : percent}
+        aria-valuemin="0"
+        aria-valuemax="100"
+      >
+        <div
+          class="progress-fill"
+          class:is-packaging={detail.status === 'packaging'}
+          class:is-done={detail.status === 'completed'}
+          class:is-warn={detail.status === 'completed_with_warnings'}
+          style={`width: ${detail.status === 'packaging' ? 100 : percent}%`}
+        ></div>
       </div>
 
       <div class="stats tabular">
-        <div><span class="label">Progress</span><strong>{percent}%</strong></div>
+        <div>
+          <span class="label">Progress</span>
+          <strong>{detail.status === 'packaging' ? 'Packaging ZIP' : `${percent}%`}</strong>
+        </div>
         <div><span class="label">Completed</span><strong>{detail.completed_videos} / {detail.total_videos}</strong></div>
         <div><span class="label">Failed</span><strong>{detail.failed_videos}</strong></div>
         <div><span class="label">Archive size</span><strong>{formatBytes(detail.archive_size_bytes)}</strong></div>
@@ -322,7 +359,7 @@
 
   .progress-track {
     width: 100%;
-    height: 10px;
+    height: 12px;
     border-radius: 999px;
     background: var(--bg-elev-2);
     overflow: hidden;
@@ -330,7 +367,32 @@
   .progress-fill {
     height: 100%;
     background: var(--accent);
-    transition: width 260ms ease;
+    transition: width 260ms ease, background 260ms ease;
+    border-radius: 999px;
+  }
+  .progress-fill.is-packaging {
+    background: repeating-linear-gradient(
+      45deg,
+      #51b98b 0px,
+      #51b98b 12px,
+      #7ad8a9 12px,
+      #7ad8a9 24px
+    );
+    background-size: 34px 34px;
+    animation: zip-stripes 0.9s linear infinite;
+  }
+  .progress-fill.is-done {
+    background: #3fb984;
+  }
+  .progress-fill.is-warn {
+    background: #f5b342;
+  }
+  @keyframes zip-stripes {
+    from { background-position: 0 0; }
+    to { background-position: 34px 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .progress-fill.is-packaging { animation: none; }
   }
 
   .stats {

@@ -36,7 +36,7 @@
     </header>
 
     <main id="app" class="container">
-      <!-- View 1: Landing / Folder Picker -->
+      <!-- View 1: Landing / Drop Zone & Folder Picker -->
       <section id="welcomeView" class="welcome">
         <div class="welcome-card">
           <div class="welcome-icon" aria-hidden="true">
@@ -46,12 +46,24 @@
               <path d="m9 13 3-3 3 3" />
             </svg>
           </div>
-          <h1>Your offline TikTok archive</h1>
+          <h1>Welcome to your offline archive</h1>
           <p class="lead">
-            Everything in this folder plays directly inside your browser with no server, no account, and no internet connection required.
+            Open your archive by dropping its extracted folder here. Everything plays directly from disk with no server, no copying, and no internet connection required.
           </p>
+
+          <div id="dropZone" class="drop-zone" role="region" aria-label="Drop extracted Exit TikTok archive folder">
+            <svg class="drop-zone-icon" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="17 8 12 3 7 8" />
+              <line x1="12" y1="3" x2="12" y2="15" />
+            </svg>
+            <strong class="drop-zone-title">Drop your extracted Exit TikTok archive folder here.</strong>
+            <span class="drop-zone-sub">Reads <code>manifest.json</code>, <code>collections/</code>, and <code>comments/</code> directly without copying any videos.</span>
+            <span id="dropStatus" class="drop-status hidden"></span>
+          </div>
+
           <p class="note">
-            Because browsers protect local files when opening <code>index.html</code> directly, select the extracted archive folder once to grant read-only access to <code>manifest.json</code> and your videos.
+            Because browsers block direct local <code>file://</code> folder enumeration automatically, drag the folder once (or use the selector below) to grant read-only access.
           </p>
 
           <div class="welcome-actions">
@@ -67,13 +79,14 @@
           <p id="welcomeError" class="error-box hidden" role="alert"></p>
 
           <div class="privacy-note">
-            All files stay strictly on your device. This viewer makes zero network requests.
+            All files stay strictly on your device in their original folder. This viewer makes zero network requests and never copies your videos.
           </div>
         </div>
       </section>
 
       <!-- View 2: Collections Overview -->
       <section id="collectionsView" class="hidden">
+        <div id="archiveNotice" class="archive-notice hidden"></div>
         <div class="section-head">
           <div>
             <h1 id="archiveTitle">Collections</h1>
