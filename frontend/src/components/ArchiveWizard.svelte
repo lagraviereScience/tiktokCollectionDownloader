@@ -1,14 +1,19 @@
 <script lang="ts">
   import { api } from '../lib/api';
   import { encodingLabel } from '../lib/format';
-  import type { EncodingMode, JobSummary, ProfileDiscoveryResult } from '../lib/types';
+  import type { EncodingMode, JobSummary, ProfileDiscoveryResult, RecentProfile } from '../lib/types';
+  import ProfileUrlCombobox from './ProfileUrlCombobox.svelte';
 
   let { onJobCreated }: { onJobCreated: (job: JobSummary) => void } = $props();
 
   let profileUrl = $state('');
+  let recentProfiles = $state<RecentProfile[]>([]);
+  let loadingRecent = $state(false);
   let discovering = $state(false);
   let discoverError = $state('');
+  let discoveryStatus = $state('');
   let discovery = $state<ProfileDiscoveryResult | null>(null);
+  let maxSizeError = $state('');
 
   let selectedIds = $state<Set<string>>(new Set());
   let encodingMode = $state<EncodingMode>('preserve_source');
@@ -17,6 +22,40 @@
   let avoidH265 = $state(false);
   let submitError = $state('');
   let submitting = $state(false);
+
+  async function refreshRecentProfiles() {
+    loadingRecent = true;
+    try {
+      const res = await api.listRecentProfiles();
+      recentProfiles = res.profiles || [];
+    } catch {
+      // History API errors must never block profile discovery.
+    } finally {
+      loadingRecent = false;
+    }
+  }
+
+  $effect(() => {
+    refreshRecentProfiles();
+  });
+
+  async function removeRecentProfile(id: string) {
+    try {
+      await api.deleteRecentProfile(id);
+      recentProfiles = recentProfiles.filter((p) => p.id !== id);
+    } catch {
+      // Ignore transient delete errors
+    }
+  }
+
+  async function clearRecentProfiles() {
+    try {
+      await api.clearRecentProfiles();
+      recentProfiles = [];
+    } catch {
+      // Ignore transient clear errors
+    }
+  }
 
   const selectedCollections = $derived(
     discovery
@@ -44,6 +83,8 @@
     e.preventDefault();
     discoverError = '';
     submitError = '';
+    maxSizeError = '';
+    discoveryStatus = '';
     discovery = null;
     selectedIds = new Set();
 
@@ -54,14 +95,19 @@
     }
 
     discovering = true;
+    discoveryStatus = 'Discovering public Collections...';
     try {
       const res = await api.discover(trimmed);
       discovery = res;
       selectedIds = new Set(res.collections.map((c) => c.collection_id));
+      discoveryStatus = `Found ${res.collections.length} public Collection${res.collections.length === 1 ? '' : 's'} for @${res.username}.`;
     } catch (err) {
       discoverError = err instanceof Error ? err.message : 'Discovery failed.';
+      discoveryStatus = '';
     } finally {
       discovering = false;
+      // Refresh recent profiles after both successes and transient upstream errors.
+      refreshRecentProfiles();
     }
   }
 
@@ -84,6 +130,7 @@
   async function launchDownload() {
     if (!discovery || submitting) return;
     submitError = '';
+    maxSizeError = '';
 
     if (selectedCollections.length === 0) {
       submitError = 'Select at least one Collection to download.';
@@ -95,7 +142,8 @@
     if (raw !== '') {
       const parsed = Number(raw);
       if (!Number.isFinite(parsed) || parsed < 0.25 || parsed > 2048) {
-        submitError = 'Maximum video size must be between 0.25 and 2048 MB (or left empty).';
+        maxSizeError = 'Maximum video size must be between 0.25 and 2048 MB (or left empty).';
+        submitError = maxSizeError;
         return;
       }
       maxMb = parsed;
@@ -128,7 +176,7 @@
 
 <div class="wizard">
   <section class="card">
-    <h2>Find public Collections</h2>
+    <h1 class="section-h1">Find public Collections</h1>
     <p class="muted section-desc">
       Enter your TikTok profile URL to discover publicly visible Collections.
     </p>
@@ -142,23 +190,14 @@
           Example: <code>https://www.tiktok.com/@username</code> — enter the profile link, not a video or Collection link.
         </p>
         <div class="discover-row">
-          <input
-            id="tiktok-archive-profile-url"
-            name="tiktok-archive-profile-url"
-            class="input"
-            type="url"
-            inputmode="url"
-            autocomplete="off"
-            autocorrect="off"
-            autocapitalize="none"
-            spellcheck="false"
-            data-lpignore="true"
-            data-1p-ignore="true"
-            data-form-type="other"
-            aria-describedby="tiktok-url-example"
+          <ProfileUrlCombobox
             bind:value={profileUrl}
-            placeholder="https://www.tiktok.com/@username"
-            required
+            profiles={recentProfiles}
+            loading={loadingRecent}
+            hasError={Boolean(discoverError)}
+            errorId="discover-error-msg"
+            onRemove={removeRecentProfile}
+            onClearAll={clearRecentProfiles}
           />
           <button class="btn btn-primary discover-btn" type="submit" disabled={discovering}>
             {discovering ? 'Discovering...' : 'Discover'}
@@ -167,8 +206,10 @@
       </div>
     </form>
 
+    <div class="sr-only" role="status" aria-live="polite">{discoveryStatus}</div>
+
     {#if discoverError}
-      <div class="alert alert-error mt">{discoverError}</div>
+      <div class="alert alert-error mt" id="discover-error-msg" role="alert">{discoverError}</div>
     {/if}
   </section>
 
@@ -211,29 +252,32 @@
         </div>
 
         {#if submitError}
-          <div class="alert alert-error mb">{submitError}</div>
+          <div class="alert alert-error mb" role="alert">{submitError}</div>
         {/if}
 
-        <div class="collections-list">
-          {#each discovery.collections as col (col.collection_id)}
-            <label class="col-item" class:checked={selectedIds.has(col.collection_id)}>
-              <input
-                type="checkbox"
-                checked={selectedIds.has(col.collection_id)}
-                onchange={() => toggleCollection(col.collection_id)}
-              />
-              <span class="col-info">
-                <span class="col-name">
-                  {col.name}
-                  {#if col.is_favorites}
-                    <span class="badge badge-accent">Favorites</span>
-                  {/if}
+        <fieldset class="bare-fieldset">
+          <legend class="sr-only">Collections to download for @{discovery.username}</legend>
+          <div class="collections-list">
+            {#each discovery.collections as col (col.collection_id)}
+              <label class="col-item" class:checked={selectedIds.has(col.collection_id)}>
+                <input
+                  type="checkbox"
+                  checked={selectedIds.has(col.collection_id)}
+                  onchange={() => toggleCollection(col.collection_id)}
+                />
+                <span class="col-info">
+                  <span class="col-name">
+                    {col.name}
+                    {#if col.is_favorites}
+                      <span class="badge fav-badge">Favorites</span>
+                    {/if}
+                  </span>
+                  <span class="col-count tabular">{col.video_count} videos</span>
                 </span>
-                <span class="col-count tabular">{col.video_count} videos</span>
-              </span>
-            </label>
-          {/each}
-        </div>
+              </label>
+            {/each}
+          </div>
+        </fieldset>
       {/if}
     </section>
 
@@ -244,32 +288,37 @@
           By default, videos are saved without compression. Re-encoding only happens if you choose a compression profile or set a maximum file size.
         </p>
 
-        <div class="mode-grid">
-          <label class="mode-card" class:selected={encodingMode === 'preserve_source'}>
-            <input type="radio" name="encoding" value="preserve_source" bind:group={encodingMode} />
-            <strong>Original (Default)</strong>
-            <span>No compression. Selects a sensible ~720p source when available and keeps streams intact.</span>
-          </label>
-          <label class="mode-card" class:selected={encodingMode === 'as_is'}>
-            <input type="radio" name="encoding" value="as_is" bind:group={encodingMode} />
-            <strong>As is (Highest)</strong>
-            <span>No compression. Downloads the highest available quality unless a max size forces encoding.</span>
-          </label>
-          <label class="mode-card" class:selected={encodingMode === 'normal'}>
-            <input type="radio" name="encoding" value="normal" bind:group={encodingMode} />
-            <strong>Normal compression</strong>
-            <span>Optional H.264 (up to 1080p) + AAC 128 kbps. Balanced visual quality and smaller size.</span>
-          </label>
-          <label class="mode-card" class:selected={encodingMode === 'aggressive'}>
-            <input type="radio" name="encoding" value="aggressive" bind:group={encodingMode} />
-            <strong>Aggressive compression</strong>
-            <span>Optional H.264 (up to 720p) + AAC 96 kbps. Maximum space savings with clear audio.</span>
-          </label>
-        </div>
+        <fieldset class="bare-fieldset">
+          <legend class="sr-only">Video encoding and compression mode</legend>
+          <div class="mode-grid">
+            <label class="mode-card" class:selected={encodingMode === 'preserve_source'}>
+              <input class="sr-only" type="radio" name="encoding" value="preserve_source" bind:group={encodingMode} />
+              <strong>Original (Default)</strong>
+              <span>No compression. Selects a sensible ~720p source when available and keeps streams intact.</span>
+            </label>
+            <label class="mode-card" class:selected={encodingMode === 'as_is'}>
+              <input class="sr-only" type="radio" name="encoding" value="as_is" bind:group={encodingMode} />
+              <strong>As is (Highest)</strong>
+              <span>No compression. Downloads the highest available quality unless a max size forces encoding.</span>
+            </label>
+            <label class="mode-card" class:selected={encodingMode === 'normal'}>
+              <input class="sr-only" type="radio" name="encoding" value="normal" bind:group={encodingMode} />
+              <strong>Normal compression</strong>
+              <span>Optional H.264 (up to 1080p) + AAC 128 kbps. Balanced visual quality and smaller size.</span>
+            </label>
+            <label class="mode-card" class:selected={encodingMode === 'aggressive'}>
+              <input class="sr-only" type="radio" name="encoding" value="aggressive" bind:group={encodingMode} />
+              <strong>Aggressive compression</strong>
+              <span>Optional H.264 (up to 720p) + AAC 96 kbps. Maximum space savings with clear audio.</span>
+            </label>
+          </div>
+        </fieldset>
 
         <div class="size-limit-box">
-          <label class="field" for="maxSizeInput">
-            <span>Maximum size per individual video (optional, decimal MB: 1 MB = 1,000,000 bytes)</span>
+          <div class="field">
+            <label for="maxSizeInput">
+              Maximum size per individual video (optional, decimal MB: 1 MB = 1,000,000 bytes)
+            </label>
             <div class="size-input-row">
               <input
                 id="maxSizeInput"
@@ -279,46 +328,53 @@
                 min="0.25"
                 max="2048"
                 placeholder="e.g. 9.8 (leave empty for no limit)"
+                aria-invalid={maxSizeError ? 'true' : undefined}
+                aria-describedby={['maxSizeHint', maxSizeError ? 'maxSizeError' : null].filter(Boolean).join(' ')}
                 bind:value={maxSizeInput}
               />
               <span class="unit">MB</span>
             </div>
-          </label>
-          <p class="hint">
+          </div>
+          <p class="hint" id="maxSizeHint">
             When set, this becomes a hard per-video ceiling overriding the default mode. Oversized outputs are re-encoded with two-pass bitrate budgeting or reported as failed — never silently included.
           </p>
+          {#if maxSizeError}
+            <p class="alert alert-error mt-sm" id="maxSizeError" role="alert">{maxSizeError}</p>
+          {/if}
         </div>
 
         <div class="size-limit-box">
-          <label class="comments-option" for="avoidH265Toggle">
+          <div class="comments-option">
             <input
               id="avoidH265Toggle"
               type="checkbox"
+              aria-describedby="avoidH265Hint"
               bind:checked={avoidH265}
             />
-            <span class="comments-option-text">
-              <strong>Avoid H.265 (maximum compatibility)</strong>
-              <span class="hint">
+            <div class="comments-option-text">
+              <label for="avoidH265Toggle"><strong>Avoid H.265 (maximum compatibility)</strong></label>
+              <span class="hint" id="avoidH265Hint">
                 Prefer broadly compatible video formats and convert H.265 videos to H.264 when necessary, so your offline archive can play on more browsers and devices. Can increase processing time and output file size.
               </span>
-            </span>
-          </label>
+            </div>
+          </div>
         </div>
 
         <div class="size-limit-box">
-          <label class="comments-option" for="includeCommentsToggle">
+          <div class="comments-option">
             <input
               id="includeCommentsToggle"
               type="checkbox"
+              aria-describedby="includeCommentsHint"
               bind:checked={includeComments}
             />
-            <span class="comments-option-text">
-              <strong>Archive text comments and replies</strong>
-              <span class="hint">
+            <div class="comments-option-text">
+              <label for="includeCommentsToggle"><strong>Archive text comments and replies</strong></label>
+              <span class="hint" id="includeCommentsHint">
                 Preserve publicly accessible text comments and replies alongside your videos. Image, GIF, and sticker attachments are omitted.
               </span>
-            </span>
-          </label>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -343,7 +399,7 @@
           Downloads run asynchronously on the server. You can close your browser and come back later.
         </p>
         {#if submitError}
-          <div class="alert alert-error mt">{submitError}</div>
+          <div class="alert alert-error mt" role="alert">{submitError}</div>
         {/if}
       </section>
     {/if}
@@ -357,10 +413,23 @@
     gap: 1.25rem;
   }
 
-  h2 {
+  .section-h1, h2 {
     margin: 0;
     font-size: 1.18rem;
     letter-spacing: -0.015em;
+  }
+
+  .bare-fieldset {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+  }
+
+  .fav-badge {
+    background: var(--bg-elev);
+    color: var(--accent-text);
+    border: 1px solid var(--accent);
   }
 
   .section-desc {
@@ -444,7 +513,7 @@
 
   .collections-list {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr));
     gap: 0.65rem;
   }
 
@@ -454,10 +523,15 @@
     gap: 0.75rem;
     padding: 0.8rem 0.95rem;
     border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     background: var(--bg-elev-2);
     cursor: pointer;
     transition: border-color 120ms ease, background 120ms ease;
+  }
+
+  .col-item:has(input:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
   .col-item.checked {
@@ -505,12 +579,13 @@
     gap: 0.35rem;
     padding: 1rem;
     border-radius: var(--radius-md);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     background: var(--bg-elev-2);
     cursor: pointer;
     font-size: 0.86rem;
     line-height: 1.4;
     color: var(--text-muted);
+    position: relative;
   }
 
   .mode-card strong {
@@ -518,8 +593,9 @@
     font-size: 0.98rem;
   }
 
-  .mode-card input {
-    display: none;
+  .mode-card:has(input:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
   .mode-card.selected {

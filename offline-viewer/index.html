@@ -8,10 +8,11 @@
     <link rel="stylesheet" href="assets/css/app.css" />
   </head>
   <body>
+    <a class="skip-link" href="#app">Skip to main content</a>
     <header class="topbar">
-      <button id="brandBtn" class="brand" type="button" aria-label="Back to collections">
+      <button id="brandBtn" class="brand" type="button" aria-label="Exit TikTok Archive — back to collections" disabled>
         <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
             <path d="M21 8v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2Z" />
             <path d="m10 11 5 3-5 3v-6Z" />
           </svg>
@@ -23,43 +24,36 @@
         <button id="changeFolderBtn" class="btn btn-ghost hidden" type="button">
           Open another folder
         </button>
-        <button id="themeToggle" class="icon-btn" type="button" aria-label="Toggle color theme" title="Toggle light/dark theme">
-          <svg id="themeIconSun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <button id="themeToggle" class="icon-btn" type="button" aria-label="Switch to light theme">
+          <svg id="themeIconSun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
             <circle cx="12" cy="12" r="4" />
             <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
           </svg>
-          <svg id="themeIconMoon" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <svg id="themeIconMoon" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" />
           </svg>
         </button>
       </div>
     </header>
 
-    <main id="app" class="container">
+    <main id="app" class="container" tabindex="-1">
       <!-- View 1: Landing / Drop Zone & Folder Picker -->
       <section id="welcomeView" class="welcome">
         <div class="welcome-card">
-          <div class="welcome-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
-              <path d="M12 10v6" />
-              <path d="m9 13 3-3 3 3" />
-            </svg>
-          </div>
           <h1>Welcome to your offline archive</h1>
           <p class="lead">
             Open your archive by dropping its extracted folder here. Everything plays directly from disk with no server, no copying, and no internet connection required.
           </p>
 
           <div id="dropZone" class="drop-zone" role="region" aria-label="Drop extracted Exit TikTok archive folder">
-            <svg class="drop-zone-icon" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg class="drop-zone-icon" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
               <polyline points="17 8 12 3 7 8" />
               <line x1="12" y1="3" x2="12" y2="15" />
             </svg>
             <strong class="drop-zone-title">Drop your extracted Exit TikTok archive folder here.</strong>
             <span class="drop-zone-sub">Reads <code>manifest.json</code>, <code>collections/</code>, and <code>comments/</code> directly without copying any videos.</span>
-            <span id="dropStatus" class="drop-status hidden"></span>
+            <span id="dropStatus" class="drop-status hidden" role="status" aria-live="polite"></span>
           </div>
 
           <p class="note">
@@ -70,10 +64,10 @@
             <button id="pickDirApiBtn" class="btn btn-primary" type="button">
               Select archive folder
             </button>
-            <label class="btn btn-secondary" for="dirInputFallback">
+            <input id="dirInputFallback" type="file" webkitdirectory directory multiple class="sr-only" />
+            <label class="btn btn-secondary dir-fallback-label" for="dirInputFallback">
               Choose folder (compatibility mode)
             </label>
-            <input id="dirInputFallback" type="file" webkitdirectory directory multiple class="sr-only" />
           </div>
 
           <p id="welcomeError" class="error-box hidden" role="alert"></p>
@@ -86,7 +80,7 @@
 
       <!-- View 2: Collections Overview -->
       <section id="collectionsView" class="hidden">
-        <div id="archiveNotice" class="archive-notice hidden"></div>
+        <div id="archiveNotice" class="archive-notice hidden" role="status" aria-live="polite"></div>
         <div class="section-head">
           <div>
             <h1 id="archiveTitle">Collections</h1>
@@ -101,7 +95,7 @@
       <section id="collectionDetailView" class="hidden">
         <div class="detail-nav">
           <button id="backToCollectionsBtn" class="btn btn-ghost" type="button">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
               <path d="m15 18-6-6 6-6" />
             </svg>
             All Collections
@@ -128,62 +122,63 @@
 
         <div class="table-wrap">
           <table class="video-table">
+            <caption id="videoTableCaption" class="sr-only">Archived videos</caption>
             <thead>
               <tr>
-                <th class="col-pos">#</th>
-                <th>Video</th>
-                <th class="col-num">Comments</th>
-                <th class="col-num">Duration</th>
-                <th class="col-res">Resolution</th>
-                <th class="col-num">Size</th>
-                <th class="col-act">Play</th>
+                <th scope="col" class="col-pos">#</th>
+                <th scope="col">Video</th>
+                <th scope="col" class="col-num col-cmt">Comments</th>
+                <th scope="col" class="col-num">Duration</th>
+                <th scope="col" class="col-res">Resolution</th>
+                <th scope="col" class="col-num">Size</th>
+                <th scope="col" class="col-act">Play</th>
               </tr>
             </thead>
             <tbody id="videoTableBody"></tbody>
           </table>
-          <p id="emptyTableState" class="empty-state hidden">No videos match your filter.</p>
+          <p id="emptyTableState" class="empty-state hidden" role="status" aria-live="polite">No videos match your filter.</p>
         </div>
       </section>
     </main>
 
     <!-- View 4: Dedicated Vertical Video Player Overlay -->
-    <section id="playerOverlay" class="player-overlay hidden" role="dialog" aria-modal="true" aria-label="Video player">
+    <section id="playerOverlay" class="player-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="playerTitle">
       <div class="player-top">
         <button id="closePlayerBtn" class="btn btn-player-ghost" type="button">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
             <path d="m15 18-6-6 6-6" />
           </svg>
           Back
         </button>
-        <div class="player-counter" id="playerCounter">1 / 1</div>
+        <div class="player-counter" id="playerCounter" role="status" aria-live="polite">1 / 1</div>
         <div class="player-top-right">
-          <button id="toggleCommentsBtn" class="btn btn-player-ghost comments-toggle-btn" type="button" aria-expanded="true" aria-controls="commentsPanel">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <button id="toggleCommentsBtn" class="btn btn-player-ghost comments-toggle-btn" type="button" aria-expanded="true" aria-controls="commentsPanel" aria-label="Comments (0)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
             </svg>
-            <span id="toggleCommentsCount">0</span>
+            <span id="toggleCommentsCount" aria-hidden="true">0</span>
           </button>
-          <button id="fullscreenBtn" class="icon-btn icon-btn-player" type="button" aria-label="Toggle fullscreen" title="Fullscreen (F)">
-            <svg id="fsEnterIcon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <button id="fullscreenBtn" class="icon-btn icon-btn-player" type="button" aria-label="Enter fullscreen">
+            <svg id="fsEnterIcon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
               <polyline points="15 3 21 3 21 9" />
               <polyline points="9 21 3 21 3 15" />
               <line x1="21" y1="3" x2="14" y2="10" />
               <line x1="3" y1="21" x2="10" y2="14" />
             </svg>
-            <svg id="fsExitIcon" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <svg id="fsExitIcon" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
               <polyline points="4 14 10 14 10 20" />
               <polyline points="20 10 14 10 14 4" />
               <line x1="14" y1="10" x2="21" y2="3" />
               <line x1="3" y1="21" x2="10" y2="14" />
             </svg>
           </button>
-          <button id="playerMuteBtn" class="icon-btn icon-btn-player" type="button" aria-label="Mute or unmute">
-            <svg id="volOnIcon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <button id="playerMuteBtn" class="icon-btn icon-btn-player" type="button" aria-label="Mute">
+            <svg id="volOnIcon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
               <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
               <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
               <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
             </svg>
-            <svg id="volOffIcon" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <svg id="volOffIcon" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
               <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
               <line x1="23" y1="9" x2="17" y2="15" />
               <line x1="17" y1="9" x2="23" y2="15" />
@@ -198,7 +193,7 @@
             <video id="videoEl" class="video-el" playsinline loop preload="metadata"></video>
             <div id="audioOnlyCard" class="audio-only-card hidden">
               <div class="audio-only-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
                   <path d="M9 18V5l12-2v13" />
                   <circle cx="6" cy="18" r="3" />
                   <circle cx="18" cy="16" r="3" />
@@ -211,24 +206,24 @@
               <div class="playback-error-title" id="playbackErrorTitle">Video could not be played</div>
               <p class="playback-error-text" id="playbackErrorText"></p>
             </div>
-            <div id="autoplayHint" class="autoplay-hint hidden">Tap video to play</div>
+            <button id="autoplayHint" class="autoplay-hint hidden" type="button">Press Play or Space to play</button>
             <div class="player-side-nav">
               <button id="prevVideoBtn" class="icon-btn icon-btn-player" type="button" aria-label="Previous video">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
                   <path d="m18 15-6-6-6 6" />
                 </svg>
               </button>
-              <button id="playPauseBtn" class="icon-btn icon-btn-player" type="button" aria-label="Play or pause">
-                <svg id="pauseIcon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <button id="playPauseBtn" class="icon-btn icon-btn-player" type="button" aria-label="Pause">
+                <svg id="pauseIcon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
                   <rect x="6" y="4" width="4" height="16" />
                   <rect x="14" y="4" width="4" height="16" />
                 </svg>
-                <svg id="playIcon" class="hidden" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <svg id="playIcon" class="hidden" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
                   <polygon points="5 3 19 12 5 21 5 3" />
                 </svg>
               </button>
               <button id="nextVideoBtn" class="icon-btn icon-btn-player" type="button" aria-label="Next video">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
                   <path d="m6 9 6 6 6-6" />
                 </svg>
               </button>
@@ -251,7 +246,7 @@
               <span id="commentsStatusBadge" class="cmt-status-badge hidden"></span>
             </div>
             <button id="closeCommentsBtn" class="icon-btn comments-close-btn" type="button" aria-label="Close comments panel">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
                 <line x1="18" y1="6" x2="6" y2="18" />
                 <line x1="6" y1="6" x2="18" y2="18" />
               </svg>
@@ -259,10 +254,10 @@
           </div>
 
           <div class="comments-search-wrap">
-            <input id="commentSearchInput" class="comments-search" type="search" placeholder="Search comments & replies..." aria-label="Search comments locally" />
+            <input id="commentSearchInput" class="comments-search" type="search" placeholder="Search comments & replies..." aria-label="Search comments and replies" />
           </div>
 
-          <div id="commentsBanner" class="comments-banner hidden"></div>
+          <div id="commentsBanner" class="comments-banner hidden" role="status" aria-live="polite"></div>
           <div id="commentsList" class="comments-list"></div>
           <div id="commentsFooter" class="comments-footer hidden">
             <button id="loadMoreCommentsBtn" class="btn btn-secondary load-more-btn" type="button">

@@ -75,6 +75,7 @@
             </div>
             <p class="sw-role">{p.role}</p>
             <span class="sw-url">{p.url}</span>
+            <span class="sr-only">(opens in a new tab)</span>
           </a>
         {/each}
       </div>
@@ -87,14 +88,14 @@
       The Free Software Foundation (FSF) advocates for computer users' freedoms — the freedom to run, study, share, and modify software. Exit TikTok is an independent project and is not endorsed, sponsored, or certified by the FSF.
     </p>
     <div class="fsf-links">
-      <a class="btn btn-secondary" href="https://www.fsf.org/" target="_blank" rel="noopener noreferrer">fsf.org</a>
-      <a class="btn btn-secondary" href="https://www.gnu.org/philosophy/free-sw.html" target="_blank" rel="noopener noreferrer">What is Free Software?</a>
-      <a class="btn btn-secondary" href="https://www.gnu.org/" target="_blank" rel="noopener noreferrer">gnu.org</a>
+      <a class="btn btn-secondary" href="https://www.fsf.org/" target="_blank" rel="noopener noreferrer">fsf.org<span class="sr-only"> (opens in a new tab)</span></a>
+      <a class="btn btn-secondary" href="https://www.gnu.org/philosophy/free-sw.html" target="_blank" rel="noopener noreferrer">What is Free Software?<span class="sr-only"> (opens in a new tab)</span></a>
+      <a class="btn btn-secondary" href="https://www.gnu.org/" target="_blank" rel="noopener noreferrer">gnu.org<span class="sr-only"> (opens in a new tab)</span></a>
     </div>
   </section>
 
   <p class="thank-you">
-    Made with appreciation for everyone who builds, maintains, documents, and shares Free Software. Thank you for making tools like this possible. ❤️
+    Made with appreciation for everyone who builds, maintains, documents, and shares Free Software. Thank you for making tools like this possible. <span aria-hidden="true">❤️</span>
   </p>
 </div>
 
@@ -107,7 +108,7 @@
 
   .software-list {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
     gap: 0.75rem;
   }
 
@@ -117,7 +118,7 @@
     gap: 0.35rem;
     padding: 0.9rem 1rem;
     border-radius: var(--radius-md);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     background: var(--bg-elev-2);
     color: var(--text);
     text-decoration: none;
@@ -153,7 +154,7 @@
   }
   .sw-url {
     font-size: 0.76rem;
-    color: var(--accent);
+    color: var(--accent-text);
     word-break: break-all;
   }
 

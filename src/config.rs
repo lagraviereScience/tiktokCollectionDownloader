@@ -40,6 +40,7 @@ pub struct AppConfig {
     pub enable_gpu_encoding: bool,
     pub session_ttl_days: i64,
     pub retention_cleanup_interval_secs: u64,
+    pub max_recent_profiles: usize,
     pub ytdlp_bin: String,
     pub ffmpeg_bin: String,
     pub ffprobe_bin: String,
@@ -146,6 +147,7 @@ impl AppConfig {
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|v| *v >= 60 && *v <= 3600)
             .unwrap_or(600);
+        let max_recent_profiles = parse_clamped_usize("MAX_RECENT_PROFILES", 20, 1, 100);
         let ytdlp_bin = std::env::var("YTDLP_BIN").unwrap_or_else(|_| "yt-dlp".to_string());
         let ffmpeg_bin = std::env::var("FFMPEG_BIN").unwrap_or_else(|_| "ffmpeg".to_string());
         let ffprobe_bin = std::env::var("FFPROBE_BIN").unwrap_or_else(|_| "ffprobe".to_string());
@@ -185,6 +187,7 @@ impl AppConfig {
             enable_gpu_encoding,
             session_ttl_days,
             retention_cleanup_interval_secs,
+            max_recent_profiles,
             ytdlp_bin,
             ffmpeg_bin,
             ffprobe_bin,

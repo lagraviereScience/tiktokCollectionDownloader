@@ -16,6 +16,29 @@
   let view = $state<View>('archive');
   let previousView = $state<View>('archive');
   let activeJobId = $state<string | null>(null);
+  let mainEl = $state<HTMLElement | null>(null);
+
+  const pageTitles: Record<View, string> = {
+    archive: 'New Archive — Exit TikTok',
+    history: 'Job History — Exit TikTok',
+    job: 'Archive Progress — Exit TikTok',
+    help: 'Help — Exit TikTok',
+    credits: 'Free Software Credits — Exit TikTok',
+  };
+
+  $effect(() => {
+    if (checkingAuth) {
+      document.title = 'Exit TikTok — Archive Your Collections';
+    } else if (!user && view !== 'help' && view !== 'credits') {
+      document.title = 'Sign In — Exit TikTok';
+    } else {
+      document.title = pageTitles[view];
+    }
+  });
+
+  function focusMain() {
+    requestAnimationFrame(() => mainEl?.focus({ preventScroll: false }));
+  }
 
   $effect(() => {
     api.me()
@@ -33,10 +56,12 @@
       previousView = view;
     }
     view = next;
+    focusMain();
   }
 
   function goBackFromInfo() {
     view = previousView === 'job' && !activeJobId ? 'history' : previousView;
+    focusMain();
   }
 
   async function logout() {
@@ -45,27 +70,31 @@
     view = 'archive';
     previousView = 'archive';
     activeJobId = null;
+    focusMain();
   }
 
   function onJobCreated(job: JobSummary) {
     activeJobId = job.id;
     view = 'job';
     previousView = 'job';
+    focusMain();
   }
 
   function openJob(id: string) {
     activeJobId = id;
     view = 'job';
     previousView = 'job';
+    focusMain();
   }
 </script>
 
 <div class="shell">
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <header class="topbar">
     <button
       class="brand"
       type="button"
-      onclick={() => { view = 'archive'; previousView = 'archive'; }}
+      onclick={() => { view = 'archive'; previousView = 'archive'; focusMain(); }}
     >
       <span class="brand-mark" aria-hidden="true">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -84,6 +113,7 @@
             class:btn-secondary={view === 'archive'}
             class:btn-ghost={view !== 'archive'}
             type="button"
+            aria-current={view === 'archive' ? 'page' : undefined}
             onclick={() => navigate('archive')}
           >
             New archive
@@ -93,6 +123,7 @@
             class:btn-secondary={view === 'history' || view === 'job'}
             class:btn-ghost={view !== 'history' && view !== 'job'}
             type="button"
+            aria-current={view === 'history' || view === 'job' ? 'page' : undefined}
             onclick={() => navigate('history')}
           >
             History
@@ -106,6 +137,7 @@
         class:btn-secondary={view === 'help'}
         class:btn-ghost={view !== 'help'}
         type="button"
+        aria-current={view === 'help' ? 'page' : undefined}
         onclick={() => navigate('help')}
       >
         Help
@@ -114,20 +146,20 @@
     </div>
   </header>
 
-  <main class="main">
+  <main id="main-content" class="main" tabindex="-1" bind:this={mainEl}>
     {#if view === 'help'}
       <HelpView onBack={goBackFromInfo} />
     {:else if view === 'credits'}
       <FreeSoftwareView onBack={goBackFromInfo} />
     {:else if checkingAuth}
-      <div class="loading muted">Loading...</div>
+      <div class="loading muted" role="status" aria-live="polite">Loading...</div>
     {:else if !user}
-      <AuthView onAuthenticated={(u) => { user = u; view = 'archive'; previousView = 'archive'; }} />
+      <AuthView onAuthenticated={(u) => { user = u; view = 'archive'; previousView = 'archive'; focusMain(); }} />
     {:else if view === 'job' && activeJobId}
       <JobProgress
         jobId={activeJobId}
-        onBack={() => { view = 'history'; previousView = 'history'; }}
-        onDeleted={() => { activeJobId = null; view = 'history'; previousView = 'history'; }}
+        onBack={() => { view = 'history'; previousView = 'history'; focusMain(); }}
+        onDeleted={() => { activeJobId = null; view = 'history'; previousView = 'history'; focusMain(); }}
       />
     {:else if view === 'history'}
       <JobHistory onSelectJob={openJob} />
@@ -140,6 +172,7 @@
     <button
       type="button"
       class="footer-link"
+      aria-current={view === 'credits' ? 'page' : undefined}
       onclick={() => navigate('credits')}
     >
       This Was Made Possible With Free Software
@@ -168,6 +201,8 @@
     align-items: center;
     gap: 0.6rem;
     border: 0;
+    border-radius: var(--radius-sm);
+    padding: 0.2rem 0.35rem 0.2rem 0.2rem;
     background: transparent;
     color: var(--text);
     font: inherit;
@@ -177,6 +212,11 @@
     cursor: pointer;
   }
 
+  .brand:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
   .brand-mark {
     display: grid;
     place-items: center;
@@ -184,7 +224,7 @@
     height: 34px;
     border-radius: 10px;
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   .nav-right {
@@ -213,6 +253,13 @@
     margin: 0 auto;
     padding: 1.75rem 1.5rem 2.5rem;
   }
+  .main:focus {
+    outline: none;
+  }
+  .main:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
 
   .loading {
     text-align: center;
@@ -221,7 +268,7 @@
 
   .footer {
     border-top: 1px solid var(--border);
-    padding: 1.15rem 1.5rem;
+    padding: 1rem 1.5rem;
     text-align: center;
     background: var(--bg);
   }
@@ -232,16 +279,22 @@
     color: var(--text-muted);
     font: inherit;
     font-size: 0.85rem;
+    min-height: 32px;
+    padding: 0.45rem 0.65rem;
     cursor: pointer;
     text-decoration: underline;
     text-underline-offset: 3px;
     transition: color 130ms ease;
   }
-  .footer-link:hover { color: var(--accent); }
+  .footer-link:hover { color: var(--accent-text); }
   .footer-link:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 3px;
     border-radius: 4px;
+  }
+
+  @media (pointer: coarse) {
+    .footer-link { min-height: 44px; }
   }
 
   @media (max-width: 680px) {

@@ -4,6 +4,7 @@ import type {
   JobDetail,
   JobSummary,
   ProfileDiscoveryResult,
+  RecentProfile,
   User
 } from './types';
 
@@ -63,6 +64,21 @@ export const api = {
     request<ProfileDiscoveryResult>('/api/discover', {
       method: 'POST',
       body: JSON.stringify({ profile_url })
+    }),
+  listRecentProfiles: () =>
+    request<{ profiles: RecentProfile[] }>('/api/profiles/recent'),
+  saveRecentProfile: (profile_url: string, display_name?: string | null) =>
+    request<RecentProfile>('/api/profiles/recent', {
+      method: 'POST',
+      body: JSON.stringify({ profile_url, display_name: display_name ?? null })
+    }),
+  deleteRecentProfile: (id: string) =>
+    request<void>(`/api/profiles/recent/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    }),
+  clearRecentProfiles: () =>
+    request<void>('/api/profiles/recent', {
+      method: 'DELETE'
     }),
   createJob: (payload: {
     profile_url: string;

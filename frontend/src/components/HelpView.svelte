@@ -24,7 +24,7 @@
       </p>
       <p><code>https://www.tiktok.com/@username</code></p>
       <p class="muted">
-        Use the profile address itself — not a single video link or a Collection link. Click <strong>Discover</strong> to load the public Collections attached to that profile.
+        Use the profile address itself — not a single video link or a Collection link. Previously submitted valid profiles are saved to your account so you can quickly pick them with the mouse, touch, or keyboard (Up/Down arrow keys, Enter to select, Escape to close) next time you sign in. Click <strong>Discover</strong> to load the public Collections attached to that profile.
       </p>
     </section>
 

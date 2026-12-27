@@ -8,7 +8,10 @@
 
   let detail = $state<JobDetail | null>(null);
   let error = $state('');
+  let actionError = $state('');
   let loading = $state(true);
+  let lastAnnouncedStatus = $state('');
+  let stageAnnouncement = $state('');
 
   const isArchiveFullyReady = $derived(
     Boolean(
@@ -114,24 +117,53 @@
     };
   });
 
+  // Announce only major stage transitions (never every percentage update) to screen readers.
+  $effect(() => {
+    const st = detail?.status;
+    if (!st || st === lastAnnouncedStatus) return;
+    lastAnnouncedStatus = st;
+    if (st === 'completed') {
+      stageAnnouncement = 'Archive complete and validated. Ready to download ZIP.';
+    } else if (st === 'completed_with_warnings') {
+      stageAnnouncement = 'Archive complete with warnings and validated. Ready to download ZIP.';
+    } else if (st === 'failed') {
+      stageAnnouncement = 'Download job failed.';
+    } else if (st === 'cancelled') {
+      stageAnnouncement = 'Download job cancelled.';
+    } else {
+      stageAnnouncement = `Stage changed to ${statusLabel(st)}.`;
+    }
+  });
+
   async function cancel() {
     if (!detail) return;
-    await api.cancelJob(detail.id);
-    await refresh();
+    actionError = '';
+    try {
+      await api.cancelJob(detail.id);
+      await refresh();
+    } catch (err) {
+      actionError = err instanceof Error ? err.message : 'Could not cancel job.';
+    }
   }
 
   async function remove() {
     if (!detail) return;
+    actionError = '';
     if (!confirm('Delete this job and its archived ZIP file permanently?')) return;
-    await api.deleteJob(detail.id);
-    onDeleted();
+    try {
+      await api.deleteJob(detail.id);
+      onDeleted();
+    } catch (err) {
+      actionError = err instanceof Error ? err.message : 'Could not delete job.';
+    }
   }
 </script>
 
 <div class="job-view">
+  <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{stageAnnouncement}</div>
   <div class="top-nav">
     <button class="btn btn-ghost" type="button" onclick={onBack}>
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
         <path d="m15 18-6-6 6-6" />
       </svg>
       Back
@@ -139,15 +171,15 @@
   </div>
 
   {#if loading}
-    <div class="card muted">Loading job details...</div>
+    <div class="card muted" role="status" aria-live="polite">Loading job details...</div>
   {:else if error}
-    <div class="alert alert-error">{error}</div>
+    <div class="alert alert-error" role="alert">{error}</div>
   {:else if detail}
     <section class="card">
       <div class="head">
         <div>
           <div class="title-row">
-            <h2>@{detail.profile_username}</h2>
+            <h1>@{detail.profile_username}</h1>
             <span class={`badge ${statusBadgeClass(detail.status)}`}>{statusLabel(detail.status)}</span>
             {#if isArchiveExpired(detail)}
               <span class="badge badge-neutral">Archive expired</span>
@@ -179,6 +211,10 @@
           <button class="btn btn-danger" type="button" onclick={remove}>Delete</button>
         </div>
       </div>
+
+      {#if actionError}
+        <div class="alert alert-error mt" role="alert">{actionError}</div>
+      {/if}
 
       {#if isArchiveExpired(detail)}
         <div class="alert alert-warn mt">
@@ -256,6 +292,7 @@
         role="progressbar"
         aria-label={isPackingOrValidating ? 'Packaging and validating ZIP archive' : 'Overall archive progress'}
         aria-valuenow={displayPercent}
+        aria-valuetext={`${displayPercent}% — ${statusLabel(detail.status)}`}
         aria-valuemin="0"
         aria-valuemax="100"
       >
@@ -335,7 +372,7 @@
       {/if}
 
       {#if detail.error_summary}
-        <div class={`alert ${detail.archive_ready ? 'alert-warn' : 'alert-error'} mt`}>
+        <div class={`alert ${detail.archive_ready ? 'alert-warn' : 'alert-error'} mt`} role={detail.archive_ready ? 'status' : 'alert'}>
           {detail.error_summary}
         </div>
       {/if}
@@ -379,9 +416,9 @@
   .job-view { display: flex; flex-direction: column; gap: 1.15rem; }
   .top-nav { margin-bottom: -0.4rem; }
   .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 1rem; }
-  .title-row { display: flex; align-items: center; gap: 0.65rem; }
-  h2 { margin: 0; font-size: 1.35rem; }
-  h3 { margin: 0 0 0.85rem; font-size: 1.02rem; }
+  .title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.65rem; }
+  h1 { margin: 0; font-size: 1.35rem; word-break: break-word; }
+  h2, h3 { margin: 0 0 0.85rem; font-size: 1.02rem; }
   .sub { margin: 0.25rem 0 0; font-size: 0.88rem; }
   .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
   .stage { margin: 1.15rem 0 0.65rem; font-size: 0.94rem; }
@@ -442,6 +479,7 @@
     to { background-position: 34px 0; }
   }
   @media (prefers-reduced-motion: reduce) {
+    .progress-fill { transition: none; }
     .progress-fill.is-packaging { animation: none; }
   }
 
@@ -498,10 +536,10 @@
   .pipe-pill strong { color: var(--text); }
   .pipe-active {
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-text);
   }
-  .pipe-active strong { color: var(--accent); }
-  .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pipe-active strong { color: var(--accent-text); }
+  .truncate { overflow-wrap: anywhere; }
 
   .comments-summary-box {
     margin-top: 0.95rem;
@@ -530,8 +568,10 @@
   .col-rows, .failures { display: flex; flex-direction: column; gap: 0.55rem; }
   .col-row {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
+    gap: 0.45rem;
     padding: 0.6rem 0.8rem;
     border-radius: var(--radius-sm);
     background: var(--bg-elev-2);

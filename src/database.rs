@@ -143,6 +143,23 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         r#"
         CREATE INDEX IF NOT EXISTS idx_job_videos_collection ON job_videos(job_collection_id, position);
         "#,
+        r#"
+        CREATE TABLE IF NOT EXISTS user_recent_profiles (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            profile_url TEXT NOT NULL,
+            username TEXT NOT NULL,
+            display_name TEXT,
+            created_at TEXT NOT NULL,
+            last_used_at TEXT NOT NULL,
+            UNIQUE(user_id, profile_url),
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+        "#,
+        r#"
+        CREATE INDEX IF NOT EXISTS idx_recent_profiles_user_used
+            ON user_recent_profiles(user_id, last_used_at DESC);
+        "#,
     ];
 
     for sql in stmts {

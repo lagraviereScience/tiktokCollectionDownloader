@@ -53,6 +53,16 @@ On container startup, `recover_interrupted_jobs()` resets any job in `discoverin
 - Videos interrupted mid-`fetching` comments revert to `pending`.
 - Completed videos remain `completed` so work is never duplicated.
 
+## Remembered TikTok Profiles (`v0.10.0`)
+- Stored per authenticated user in SQLite table `user_recent_profiles` (`UNIQUE(user_id, profile_url)`, `FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE`, indexed on `(user_id, last_used_at DESC)`).
+- API endpoints (`src/api/recent_profiles.rs`):
+  - `GET /api/profiles/recent` — returns up to `MAX_RECENT_PROFILES` (default `20`) ordered by `last_used_at DESC`.
+  - `POST /api/profiles/recent` — validates/normalizes via `validate_profile_url()` (strict SSRF protection, strips trailing slashes, tracking query params, fragments, and normalizes `tiktok.com`/`m.tiktok.com`/`@username`), upserts without duplicating, preserves `display_name` when omitted, and prunes older rows beyond `MAX_RECENT_PROFILES`.
+  - `DELETE /api/profiles/recent/:id` — deletes strictly `WHERE id = ? AND user_id = ?`.
+  - `DELETE /api/profiles/recent` — clears all entries for the authenticated user.
+- `POST /api/discover` validates URLs before calling TikTok and records valid submitted profiles on both discovery success (updating `display_name`) and transient `BadGateway` failures (so users can easily retry). History DB errors never block discovery.
+- Frontend `ProfileUrlCombobox.svelte` implements the WAI-ARIA APG editable combobox with listbox popup (`aria-activedescendant`, DOM focus on input, auto-scroll, client-side filtering on username/URL/display name, no auto-submit on selection, sibling remove buttons, and inline confirm clear history).
+
 ## Unified Progress Tracking, Immediate Parallel Start & ZIP Validation (v0.9.0)
 - **3 immediate concurrent workstreams (`src/downloads/worker.rs`)**: `pipeline_tasks: JoinSet<()>` is created *before* Collection discovery begins. As each Collection finishes discovery (and on crash recovery for already-discovered rows), every video is spawned immediately into `tokio::join!(video_fut, comment_fut)` so downloads, compression, and comment/reply extraction overlap from the very first discovered Collection.
 - **Accurate active comment counter**: `WorkerHandle` holds a bounded `comment_video_sem: Arc<Semaphore>` (`MAX_CONCURRENT_COMMENTS`) acquired *before* marking `job_videos.comment_status = 'fetching'`, keeping queued videos accurately counted as `'pending'`.
@@ -149,6 +159,7 @@ Collection discovery -> DownloadScheduler (global <= 20, default 6, per-origin <
 - `GET /api/health` — database health probe
 - `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `DELETE /api/auth/account`
 - `POST /api/discover` — public TikTok Collection discovery
+- `GET /api/profiles/recent`, `POST /api/profiles/recent`, `DELETE /api/profiles/recent`, `DELETE /api/profiles/recent/:id` — account-scoped remembered TikTok profiles
 - `POST /api/jobs`, `GET /api/jobs`, `GET /api/jobs/:id`, `DELETE /api/jobs/:id`
 - `POST /api/jobs/:id/cancel`
 - `GET /api/jobs/:id/events` — Server-Sent Events stream

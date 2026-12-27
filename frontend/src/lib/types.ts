@@ -5,6 +5,15 @@ export interface User {
   login: string;
 }
 
+export interface RecentProfile {
+  id: string;
+  profile_url: string;
+  username: string;
+  display_name: string | null;
+  created_at: string;
+  last_used_at: string;
+}
+
 export interface DiscoveredCollection {
   collection_id: string;
   name: string;

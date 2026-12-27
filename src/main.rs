@@ -107,6 +107,16 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/auth/me", get(api::auth::me))
         .route("/api/auth/account", delete(api::auth::delete_account))
         .route("/api/discover", post(api::discovery::discover_collections))
+        .route(
+            "/api/profiles/recent",
+            get(api::recent_profiles::get_recent_profiles_handler)
+                .post(api::recent_profiles::save_recent_profile_handler)
+                .delete(api::recent_profiles::clear_recent_profiles_handler),
+        )
+        .route(
+            "/api/profiles/recent/:id",
+            delete(api::recent_profiles::delete_recent_profile_handler),
+        )
         .route("/api/jobs", post(api::jobs::create_job).get(api::jobs::list_jobs))
         .route("/api/jobs/:id", get(api::jobs::get_job).delete(api::jobs::delete_job))
         .route("/api/jobs/:id/events", get(api::jobs::job_events))

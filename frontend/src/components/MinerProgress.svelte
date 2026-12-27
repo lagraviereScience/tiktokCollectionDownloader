@@ -136,7 +136,7 @@
   role="img"
   aria-label={`${caption} — ${Math.round(clamped)}% overall progress, ${safeCompleted} completed video${safeCompleted === 1 ? '' : 's'}`}
 >
-  <svg viewBox="0 0 640 150" preserveAspectRatio="xMidYMid meet" class="scene-svg">
+  <svg viewBox="0 0 640 150" preserveAspectRatio="xMidYMid meet" class="scene-svg" aria-hidden="true" focusable="false">
     <defs>
       <linearGradient id="minerHeadlamp" x1="0" y1="0.5" x2="1" y2="0.5">
         <stop offset="0%" stop-color="#ffe47a" stop-opacity="0.56" />
@@ -563,7 +563,7 @@
   .zip-icon-group {
     opacity: 0;
     transform: scale(0.18);
-    transition: opacity 420ms ease 360ms, transform 560ms cubic-bezier(0.34, 1.56, 0.64, 1) 360ms;
+    transition: opacity 420ms ease 360ms, transform 560ms cubic-bezier(0.16, 1, 0.3, 1) 360ms;
   }
   .state-packaging .zip-icon-group,
   .state-celebrate .zip-icon-group {
@@ -586,7 +586,7 @@
   }
 
   .falling-nugget {
-    animation: nugget-drop 860ms cubic-bezier(0.34, 1.45, 0.64, 1) forwards;
+    animation: nugget-drop 860ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
   }
 
   /* Idle / queued */
@@ -797,7 +797,12 @@
 
   :global(html[data-theme='light']) .nugget-badge {
     background: rgba(180, 118, 12, 0.14);
-    color: #8a5a08;
+    color: #744a04;
+  }
+
+  @media (max-width: 640px) {
+    .miner-caption { flex-wrap: wrap; }
+    .caption-text { white-space: normal; }
   }
 
   .caption-pct {

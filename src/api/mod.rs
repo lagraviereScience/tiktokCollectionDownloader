@@ -2,6 +2,7 @@ pub mod auth;
 pub mod discovery;
 pub mod health;
 pub mod jobs;
+pub mod recent_profiles;
 
 use std::sync::Arc;
 

@@ -162,7 +162,7 @@ pub async fn delete_account(
 
     // Cancel any running jobs for this user first
     let active: Vec<(String,)> = sqlx::query_as(
-        "SELECT id FROM jobs WHERE user_id = ? AND status IN ('queued','discovering','downloading','encoding','packaging')",
+        "SELECT id FROM jobs WHERE user_id = ? AND status IN ('queued','discovering','downloading','encoding','packaging','validating')",
     )
     .bind(&user.id)
     .fetch_all(&state.pool)

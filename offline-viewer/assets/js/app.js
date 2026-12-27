@@ -28,6 +28,8 @@
     loadSeq: 0,
     archiveLoadSeq: 0,
     autoFetchBase: null,
+    previousFocus: null,
+    replySeq: 0,
   };
 
   // Elements
@@ -60,8 +62,11 @@
   const collectionStats = $("collectionStats");
   const searchInput = $("searchInput");
   const sortSelect = $("sortSelect");
+  const videoTableCaption = $("videoTableCaption");
   const videoTableBody = $("videoTableBody");
   const emptyTableState = $("emptyTableState");
+  const headerEl = document.querySelector("header.topbar");
+  const mainEl = document.getElementById("app");
 
   const closePlayerBtn = $("closePlayerBtn");
   const playerCounter = $("playerCounter");
@@ -109,6 +114,10 @@
     document.documentElement.setAttribute("data-theme", theme);
     themeIconSun.classList.toggle("hidden", theme !== "dark");
     themeIconMoon.classList.toggle("hidden", theme === "dark");
+    themeToggle.setAttribute(
+      "aria-label",
+      theme === "dark" ? "Switch to light theme" : "Switch to dark theme"
+    );
     try {
       localStorage.setItem(THEME_KEY, theme);
     } catch (_) {}
@@ -200,6 +209,7 @@
     state.manifest = null;
     state.currentCollection = null;
     state.autoFetchBase = null;
+    if (brandBtn) brandBtn.disabled = true;
     setArchiveNotice("");
   }
 
@@ -538,6 +548,18 @@
     welcomeView.classList.toggle("hidden", view !== "welcome");
     collectionsView.classList.toggle("hidden", view !== "collections");
     collectionDetailView.classList.toggle("hidden", view !== "detail");
+    if (brandBtn) brandBtn.disabled = !state.manifest;
+    if (view === "welcome") {
+      document.title = "Exit TikTok — Offline Archive";
+    } else if (view === "collections") {
+      const label = state.manifest && state.manifest.profile_username ? `@${state.manifest.profile_username}` : "Collections";
+      document.title = `${label} — Exit TikTok Offline Archive`;
+    } else if (view === "detail" && state.currentCollection) {
+      document.title = `${state.currentCollection.name} — Exit TikTok Offline Archive`;
+    }
+    if (mainEl) {
+      mainEl.focus({ preventScroll: false });
+    }
   }
 
   brandBtn.addEventListener("click", () => {
@@ -580,7 +602,7 @@
         badge.textContent = "Favorites";
         top.appendChild(badge);
       }
-      const title = document.createElement("h2");
+      const title = document.createElement("span");
       title.className = "collection-card-title";
       title.textContent = col.name;
       top.appendChild(title);
@@ -604,6 +626,9 @@
     searchInput.value = "";
     sortSelect.value = "position-asc";
     collectionTitle.textContent = col.name;
+    if (videoTableCaption) {
+      videoTableCaption.textContent = `Videos in ${col.name}`;
+    }
     const totalBytes = (col.videos || []).reduce((acc, v) => acc + (v.file_size_bytes || 0), 0);
     collectionStats.textContent = `${col.videos.length} video${col.videos.length === 1 ? "" : "s"} · ${formatBytes(totalBytes)}`;
     renderVideoTable();
@@ -642,7 +667,6 @@
     const frag = document.createDocumentFragment();
     list.forEach((v, idx) => {
       const tr = document.createElement("tr");
-      tr.tabIndex = 0;
 
       const tdPos = document.createElement("td");
       tdPos.className = "col-pos";
@@ -658,15 +682,21 @@
       tdTitle.append(titleDiv, subDiv);
 
       const tdCmt = document.createElement("td");
-      tdCmt.className = "col-num cmt-count-chip";
+      tdCmt.className = "col-num col-cmt cmt-count-chip";
       if (v.comments && typeof v.comments.total_text_comments === "number" && v.comments.path) {
         tdCmt.textContent = v.comments.total_text_comments.toLocaleString();
         if (v.comments.status === "partial") {
-          tdCmt.title = "Partial comment archive";
+          const sr = document.createElement("span");
+          sr.className = "sr-only";
+          sr.textContent = " (partial comment archive)";
+          tdCmt.appendChild(sr);
         }
       } else if (v.comments && (v.comments.status === "disabled" || v.comments.status === "unavailable")) {
         tdCmt.textContent = "—";
-        tdCmt.title = `Comments ${v.comments.status}`;
+        const sr = document.createElement("span");
+        sr.className = "sr-only";
+        sr.textContent = `Comments ${v.comments.status}`;
+        tdCmt.appendChild(sr);
       } else {
         tdCmt.textContent = "—";
       }
@@ -685,19 +715,19 @@
 
       const tdAct = document.createElement("td");
       tdAct.className = "col-act";
-      const pill = document.createElement("span");
-      pill.className = "play-pill";
-      pill.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
-      tdAct.appendChild(pill);
+      const playBtn = document.createElement("button");
+      playBtn.type = "button";
+      playBtn.className = "play-pill-btn";
+      playBtn.setAttribute("aria-label", `Play ${v.title || v.filename}`);
+      playBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true" focusable="false"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+      playBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openPlayer(idx);
+      });
+      tdAct.appendChild(playBtn);
 
       tr.append(tdPos, tdTitle, tdCmt, tdDur, tdRes, tdSize, tdAct);
       tr.addEventListener("click", () => openPlayer(idx));
-      tr.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
-          openPlayer(idx);
-        }
-      });
       frag.appendChild(tr);
     });
     videoTableBody.appendChild(frag);
@@ -714,18 +744,41 @@
     }
   }
 
-  function setCommentsPanelOpen(open) {
+  function isMobileCommentsSheet() {
+    return window.innerWidth <= 960;
+  }
+
+  function setCommentsPanelOpen(open, manageFocus = false) {
     state.commentsOpen = open;
     commentsPanel.classList.toggle("is-closed", !open);
     toggleCommentsBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (playerStage) {
+      playerStage.inert = Boolean(open && isMobileCommentsSheet());
+    }
+    if (manageFocus) {
+      if (open) {
+        closeCommentsBtn.focus();
+      } else {
+        toggleCommentsBtn.focus();
+      }
+    }
+  }
+
+  function updateCommentsButtonLabel(countText) {
+    toggleCommentsCount.textContent = countText;
+    toggleCommentsBtn.setAttribute("aria-label", `Comments (${countText})`);
   }
 
   async function openPlayer(index) {
     if (index < 0 || index >= state.filteredVideos.length) return;
+    state.previousFocus = document.activeElement;
     state.currentIndex = index;
     playerOverlay.classList.remove("hidden");
     document.body.style.overflow = "hidden";
-    setCommentsPanelOpen(window.innerWidth > 960);
+    if (headerEl) headerEl.inert = true;
+    if (mainEl) mainEl.inert = true;
+    setCommentsPanelOpen(window.innerWidth > 960, false);
+    closePlayerBtn.focus();
     await loadCurrentVideo();
   }
 
@@ -735,9 +788,16 @@
     videoEl.removeAttribute("src");
     videoEl.load();
     revokeCurrentUrl();
+    if (playerStage) playerStage.inert = false;
     playerOverlay.classList.add("hidden");
     document.body.style.overflow = "";
+    if (headerEl) headerEl.inert = false;
+    if (mainEl) mainEl.inert = false;
     state.currentIndex = -1;
+    if (state.previousFocus && typeof state.previousFocus.focus === "function") {
+      state.previousFocus.focus();
+    }
+    state.previousFocus = null;
   }
 
   function isHevcCodec(codecsStr) {
@@ -849,6 +909,14 @@
       videoEl.src = url;
     }
     videoEl.volume = Number(volumeBar.value);
+    updateVolumeValueText();
+    const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduceMotion) {
+      autoplayHint.textContent = audioOnly ? "Press Play or Space to listen" : "Press Play or Space to play";
+      autoplayHint.classList.remove("hidden");
+      updatePlayPauseIcons();
+      return;
+    }
     try {
       await videoEl.play();
       updatePlayPauseIcons();
@@ -857,7 +925,7 @@
       if (videoEl.error) {
         showPlaybackError(v, videoEl.error.message || "");
       } else {
-        autoplayHint.textContent = audioOnly ? "Press play to listen" : "Tap video to play";
+        autoplayHint.textContent = audioOnly ? "Press Play or Space to listen" : "Press Play or Space to play";
         autoplayHint.classList.remove("hidden");
       }
       updatePlayPauseIcons();
@@ -914,7 +982,7 @@
 
     if (!meta) {
       const legacyCount = 0;
-      toggleCommentsCount.textContent = String(legacyCount);
+      updateCommentsButtonLabel(String(legacyCount));
       commentsCountLabel.textContent = String(legacyCount);
       setStatusBadge("Not archived", "cmt-status-muted");
       renderEmptyCommentMessage("Comments were not archived for this video.");
@@ -922,7 +990,7 @@
     }
 
     const total = Number(meta.total_text_comments || 0);
-    toggleCommentsCount.textContent = total.toLocaleString();
+    updateCommentsButtonLabel(total.toLocaleString());
     commentsCountLabel.textContent = total.toLocaleString();
 
     if (!meta.path) {
@@ -1009,7 +1077,7 @@
     const comp = archive.completeness || {};
     const status = archive.status || (meta && meta.status) || "complete";
     const total = Number(comp.text_comments_retained || 0);
-    toggleCommentsCount.textContent = total.toLocaleString();
+    updateCommentsButtonLabel(total.toLocaleString());
     commentsCountLabel.textContent = total.toLocaleString();
 
     if (status === "complete") {
@@ -1134,7 +1202,10 @@
     if (isReply && comment.reply_to_username) {
       const rt = document.createElement("div");
       rt.className = "cmt-reply-to";
-      rt.textContent = `↳ replying to @${comment.reply_to_username}`;
+      const arrow = document.createElement("span");
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.textContent = "↳ ";
+      rt.append(arrow, `replying to @${comment.reply_to_username}`);
       body.appendChild(rt);
     }
 
@@ -1154,7 +1225,13 @@
     }
     if (typeof comment.like_count === "number") {
       const likesEl = document.createElement("span");
-      likesEl.textContent = `♥ ${comment.like_count.toLocaleString()}`;
+      const heart = document.createElement("span");
+      heart.setAttribute("aria-hidden", "true");
+      heart.textContent = "♥ ";
+      const sr = document.createElement("span");
+      sr.className = "sr-only";
+      sr.textContent = " likes";
+      likesEl.append(heart, comment.like_count.toLocaleString(), sr);
       metaRow.appendChild(likesEl);
     }
     if (metaRow.childNodes.length) {
@@ -1178,10 +1255,14 @@
 
       const repliesList = document.createElement("div");
       repliesList.className = "cmt-replies-list";
+      state.replySeq += 1;
+      repliesList.id = `cmt-replies-${state.replySeq}`;
+      toggleBtn.setAttribute("aria-controls", repliesList.id);
       let expanded = autoExpand;
       let populated = false;
 
       function syncReplies() {
+        toggleBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
         toggleBtn.textContent = expanded
           ? `Hide ${children.length} repl${children.length === 1 ? "y" : "ies"}`
           : `View ${children.length} repl${children.length === 1 ? "y" : "ies"}`;
@@ -1220,12 +1301,28 @@
     const paused = videoEl.paused;
     pauseIcon.classList.toggle("hidden", paused);
     playIcon.classList.toggle("hidden", !paused);
+    playPauseBtn.setAttribute("aria-label", paused ? "Play" : "Pause");
   }
 
   function updateMuteIcons() {
     const muted = videoEl.muted || videoEl.volume === 0;
     volOnIcon.classList.toggle("hidden", muted);
     volOffIcon.classList.toggle("hidden", !muted);
+    playerMuteBtn.setAttribute("aria-label", muted ? "Unmute" : "Mute");
+    updateVolumeValueText();
+  }
+
+  function updateVolumeValueText() {
+    const muted = videoEl.muted || videoEl.volume === 0;
+    volumeBar.setAttribute("aria-valuetext", muted ? "Muted" : `${Math.round(Number(volumeBar.value) * 100)}%`);
+  }
+
+  function updateSeekValueText() {
+    if (!videoEl.duration || !isFinite(videoEl.duration)) return;
+    seekBar.setAttribute(
+      "aria-valuetext",
+      `${formatDuration(videoEl.currentTime)} of ${formatDuration(videoEl.duration)}`
+    );
   }
 
   function togglePlay() {
@@ -1254,6 +1351,7 @@
     const active = Boolean(document.fullscreenElement);
     fsEnterIcon.classList.toggle("hidden", active);
     fsExitIcon.classList.toggle("hidden", !active);
+    fullscreenBtn.setAttribute("aria-label", active ? "Exit fullscreen" : "Enter fullscreen");
   });
 
   fullscreenBtn.addEventListener("click", toggleFullscreen);
@@ -1276,8 +1374,9 @@
   });
 
   closePlayerBtn.addEventListener("click", closePlayer);
-  toggleCommentsBtn.addEventListener("click", () => setCommentsPanelOpen(!state.commentsOpen));
-  closeCommentsBtn.addEventListener("click", () => setCommentsPanelOpen(false));
+  toggleCommentsBtn.addEventListener("click", () => setCommentsPanelOpen(!state.commentsOpen, true));
+  closeCommentsBtn.addEventListener("click", () => setCommentsPanelOpen(false, true));
+  autoplayHint.addEventListener("click", togglePlay);
   commentSearchInput.addEventListener("input", () => {
     state.commentQuery = commentSearchInput.value;
     state.renderedRootCount = COMMENTS_PAGE_SIZE;
@@ -1313,11 +1412,13 @@
     timeCurrent.textContent = formatDuration(videoEl.currentTime);
     timeDuration.textContent = formatDuration(videoEl.duration);
     seekBar.value = String(Math.round((videoEl.currentTime / videoEl.duration) * 1000));
+    updateSeekValueText();
   });
 
   seekBar.addEventListener("input", () => {
     if (!videoEl.duration || !isFinite(videoEl.duration)) return;
     videoEl.currentTime = (Number(seekBar.value) / 1000) * videoEl.duration;
+    updateSeekValueText();
   });
 
   // Vertical wheel navigation inside current Collection (ignore wheel scrolling inside comments panel)
@@ -1345,19 +1446,51 @@
     }
   }, { passive: true });
 
-  // Keyboard navigation
+  function getFocusableInModal() {
+    const nodes = playerOverlay.querySelectorAll(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+    );
+    return Array.from(nodes).filter((el) => {
+      if (el.closest(".hidden") || el.closest(".is-closed") || el.closest("[inert]")) return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    });
+  }
+
+  // Keyboard navigation & focus trap inside modal player dialog (WAI-ARIA APG)
   window.addEventListener("keydown", (e) => {
     if (playerOverlay.classList.contains("hidden")) return;
+
+    if (e.key === "Tab") {
+      const focusable = getFocusableInModal();
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+      return;
+    }
+
     const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
-    if (tag === "input" || tag === "textarea") {
+    if (tag === "input" || tag === "textarea" || tag === "select") {
       if (e.key === "Escape") {
+        e.preventDefault();
         e.target.blur();
       }
       return;
     }
     if (e.key === "Escape") {
       e.preventDefault();
-      closePlayer();
+      if (state.commentsOpen && isMobileCommentsSheet()) {
+        setCommentsPanelOpen(false, true);
+      } else {
+        closePlayer();
+      }
     } else if (e.key === "ArrowDown" || e.key === "j" || e.key === "J") {
       e.preventDefault();
       stepVideo(1);
@@ -1365,6 +1498,7 @@
       e.preventDefault();
       stepVideo(-1);
     } else if (e.key === " ") {
+      if (tag === "button" || tag === "a") return;
       e.preventDefault();
       togglePlay();
     } else if (e.key === "m" || e.key === "M") {
@@ -1373,7 +1507,7 @@
       updateMuteIcons();
     } else if (e.key === "c" || e.key === "C") {
       e.preventDefault();
-      setCommentsPanelOpen(!state.commentsOpen);
+      setCommentsPanelOpen(!state.commentsOpen, true);
     } else if (e.key === "f" || e.key === "F") {
       e.preventDefault();
       toggleFullscreen();
