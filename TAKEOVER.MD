@@ -25,7 +25,7 @@ Mandatory stack implemented:
 - Remote: `origin` (`git@github.com:lagraviereScience/tiktokCollectionDownloader.git`)
 - Base commit: `d211a67` (`Initial commit`)
 - Previous local commits: `e72952b` (`0.6.0`), `a045ac5` (`0.5.0`), `c4b96c9` (`0.4.0`), `0a3aaf0` (`0.3.1`), `659a095` (`0.3.0`), `11402b3` (`0.2.1`, latest on `origin/main`)
-- Latest pushed commit on `origin/main`: `11402b3` (SSH push currently fails with `Permission denied (publickey)` in this environment; user must push from an SSH-authenticated shell)
+- Latest pushed commit on `origin/main`: `a5e9169` (all application commits synchronized; pushed via `/home/mrjay/.ssh/mySshKey` — see Section J for permanent `~/.ssh/config` tip)
 - Git identity: `JL <noneOfYa@business>` (preserved)
 - Working tree: Clean after committing v0.7.0 changes
 
@@ -109,7 +109,8 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 - **8x concurrent NVENC session cap**: Measured inside production container on RTX 4060 Ti (driver `550.163.01`) — 6/8 simultaneous `h264_nvenc` sessions succeeded while 2 returned `OpenEncodeSessionEx failed: incompatible client key (21)`. Handled automatically by seamless CPU `libx264` fallback inside the same global compression slot (`active_gpu + active_cpu <= 8`).
 - **Cancelled jobs kept encoding**: Resolved in `0.2.1`. Updated in `0.3.0` to use per-job `CancellationToken`s with clean unregister (eliminates cancelled `HashSet` leak).
 - **TLS certificate on `tiktok.kouskous.stream`**: Resolved 2026-12-23. The ISP box had stopped forwarding port 80, so ACME HTTP-01 timed out. `myresolver` in Traefik (Portainer stack `7`) now uses TLS-ALPN-01 on port 443. Port 80 is still not forwarded, so plain `http://` URLs do not reach Traefik from the internet.
-- **Git push**: `git push origin main` fails in this environment with `git@github.com: Permission denied (publickey)`. Local commits succeed cleanly on `main`; push from an SSH-authenticated shell when convenient.
+- **Git push**: Resolved on 2026-12-27. Root cause of earlier `Permission denied (publickey)` failures was `/home/mrjay/.ssh/config` scoping `IdentityFile /home/mrjay/.ssh/mySshKey` only to `Host myvps` (not `Host github.com`). Pushing with `GIT_SSH_COMMAND='ssh -i /home/mrjay/.ssh/mySshKey -o IdentitiesOnly=yes'` authenticated as `lagraviereScience` and fast-forwarded `origin/main` to `a5e9169` (`0 ahead, 0 behind`). Add a `Host github.com` block to `~/.ssh/config` to make plain `git push` work permanently without `GIT_SSH_COMMAND`.
+- **Docker image provenance**: Current `exit-tiktok:0.7.0` (`sha256:43e56f4c6be1cde0d0967d1bf6a08c268e83c45beb06f53ee214fc9ee9dc4b67`) has `Labels: null` (no `org.opencontainers.image.revision` label). Add OCI revision labels/build args in future builds for direct image-to-commit traceability.
 - **Full end-to-end video download → encode → ZIP → offline browser playback test** should be executed with a real small Collection to verify every stage together.
 - **TikTok Favorites**: Unavailable unauthenticated when `openFavorite` is false or TikTok omits `itemList`.
 - **Rust/WASM**: Not added to avoid unnecessary build complexity; can be added later if client-side preview calculations need it.
@@ -144,7 +145,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 
 ## O. Handoff metadata
 - Date: 2026-12-27
-- Reason: v0.7.0 offline player aspect-ratio fix & optional `Avoid H.265 (maximum compatibility)` mode completed, verified (`42/42` tests + 5-format HEVC→H.264 FFprobe checks), deployed via Portainer stack `209`, and committed locally
+- Reason: Complete Git/GitHub/server/Portainer audit finished; all 6 unpushed commits (`659a095`..`a5e9169`) pushed cleanly to `origin/main` using `/home/mrjay/.ssh/mySshKey`
 - Credit status: Numerical credit balance not exposed by environment
 - Branch: `main`
-- Working tree: Clean after final commit (unpushed commits ahead of `origin/main` due to missing SSH key in this environment)
+- Working tree: Clean and synchronized with `origin/main`
