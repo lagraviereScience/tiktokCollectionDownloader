@@ -247,7 +247,7 @@ impl CompressionScheduler {
             "h264_nvenc" => {
                 self.inner.gpu_completed.fetch_add(1, Ordering::Relaxed);
             }
-            "copy" => {
+            "copy" | "aac" => {
                 self.inner.copy_completed.fetch_add(1, Ordering::Relaxed);
             }
             _ => {

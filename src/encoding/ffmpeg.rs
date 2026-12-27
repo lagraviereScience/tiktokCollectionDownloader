@@ -131,6 +131,7 @@ pub struct MediaInfo {
     pub video_codec: Option<String>,
     pub audio_codec: Option<String>,
     pub audio_bitrate_bps: Option<u64>,
+    pub has_video: bool,
     pub has_audio: bool,
     pub file_size_bytes: u64,
 }
@@ -144,7 +145,11 @@ impl MediaInfo {
     }
 
     pub fn codecs_label(&self) -> String {
-        let v = self.video_codec.as_deref().unwrap_or("unknown");
+        let v = if self.has_video {
+            self.video_codec.as_deref().unwrap_or("unknown")
+        } else {
+            "none"
+        };
         let a = if self.has_audio {
             self.audio_codec.as_deref().unwrap_or("unknown")
         } else {
@@ -337,12 +342,184 @@ pub async fn probe_media(ffprobe_bin: &str, path: &Path) -> Result<MediaInfo, St
         duration_secs,
         width,
         height,
+        has_video: video_codec.is_some(),
         video_codec,
         audio_codec,
         audio_bitrate_bps,
         has_audio,
         file_size_bytes: meta.len(),
     })
+}
+
+/// Process an audio-only downloaded item (e.g., TikTok photo-mode slideshow where yt-dlp
+/// exposes only the audio track as `.m4a` or `.mp3`).
+/// Always produces a browser-compatible MP4 (AAC audio, no video stream) without invoking
+/// `-map 0:v:0`, preserving audio quality and enforcing `max_size_bytes` when set.
+async fn process_audio_only(
+    ffmpeg_bin: &str,
+    ffprobe_bin: &str,
+    input: &Path,
+    output: &Path,
+    source: &MediaInfo,
+    mode: EncodingMode,
+    max_size_bytes: Option<u64>,
+) -> Result<EncodeResult, String> {
+    let mut warnings = vec![
+        "Source has no video stream (audio-only TikTok post, e.g. photo slideshow); archived audio stream.".to_string(),
+    ];
+    let size_limit_enforced = max_size_bytes.is_some();
+    let needs_size_constrain = max_size_bytes
+        .map(|limit| source.file_size_bytes > limit)
+        .unwrap_or(false);
+
+    let desired_kbps = match mode {
+        EncodingMode::AsIs => 192u32,
+        EncodingMode::Normal => 128u32,
+        EncodingMode::Aggressive => 96u32,
+    };
+    let is_aac = source.audio_codec.as_deref() == Some("aac");
+
+    // Fast path: copy compatible AAC stream when no size limit forces re-encoding
+    if is_aac && !needs_size_constrain {
+        let copy_ok = run_ffmpeg_audio_only(ffmpeg_bin, input, output, true, desired_kbps)
+            .await
+            .is_ok();
+        if copy_ok {
+            let actual_size = tokio::fs::metadata(output)
+                .await
+                .map_err(|e| format!("Cannot stat audio output file: {e}"))?
+                .len();
+            if max_size_bytes.map(|limit| actual_size <= limit).unwrap_or(true) {
+                let final_info = probe_media(ffprobe_bin, output)
+                    .await
+                    .unwrap_or_else(|_| source.clone());
+                return Ok(EncodeResult {
+                    original_size_bytes: source.file_size_bytes,
+                    final_size_bytes: actual_size,
+                    original_resolution: None,
+                    final_resolution: None,
+                    original_codecs: source.codecs_label(),
+                    final_codecs: final_info.codecs_label(),
+                    duration_secs: final_info.duration_secs.max(source.duration_secs),
+                    applied_encoding_mode: mode.as_str().to_string(),
+                    size_limit_enforced,
+                    audio_transcoded: false,
+                    encoder_used: "copy".to_string(),
+                    gpu_fallback: false,
+                    warnings,
+                });
+            }
+        }
+    }
+
+    // Determine AAC bitrate budget when size-constrained or transcoding (e.g. MP3 -> AAC for MP4)
+    let target_kbps = match max_size_bytes {
+        Some(limit) => {
+            let dur = source.duration_secs.max(1.0);
+            let overhead = ((limit as f64) * 0.05).round() as u64 + 32_768;
+            if limit <= overhead + 8_192 {
+                return Err(format!(
+                    "Requested maximum size ({limit} bytes) is too small for this audio-only post."
+                ));
+            }
+            let max_kbps = (((limit - overhead) as f64) * 0.90 * 8.0 / (dur * 1000.0)).floor() as u32;
+            if max_kbps < MIN_AUDIO_KBPS {
+                return Err(format!(
+                    "Target size ({:.2} MB) cannot fit acceptable audio ({MIN_AUDIO_KBPS} kbps) for this {dur:.1}s audio-only post.",
+                    limit as f64 / 1_000_000.0
+                ));
+            }
+            max_kbps.min(desired_kbps)
+        }
+        None => desired_kbps,
+    };
+
+    run_ffmpeg_audio_only(ffmpeg_bin, input, output, false, target_kbps).await?;
+    let actual_size = tokio::fs::metadata(output)
+        .await
+        .map_err(|e| format!("Cannot stat encoded audio output: {e}"))?
+        .len();
+
+    if let Some(limit) = max_size_bytes {
+        if actual_size > limit {
+            let _ = tokio::fs::remove_file(output).await;
+            return Err(format!(
+                "Audio-only output ({actual_size} bytes) exceeded maximum size ({limit} bytes)."
+            ));
+        }
+    }
+
+    if !is_aac {
+        warnings.push(format!(
+            "Transcoded audio-only source ({}) to AAC {target_kbps}k for browser MP4 playback.",
+            source.audio_codec.as_deref().unwrap_or("unknown")
+        ));
+    }
+
+    let final_info = probe_media(ffprobe_bin, output)
+        .await
+        .unwrap_or_else(|_| source.clone());
+    Ok(EncodeResult {
+        original_size_bytes: source.file_size_bytes,
+        final_size_bytes: actual_size,
+        original_resolution: None,
+        final_resolution: None,
+        original_codecs: source.codecs_label(),
+        final_codecs: final_info.codecs_label(),
+        duration_secs: final_info.duration_secs.max(source.duration_secs),
+        applied_encoding_mode: mode.as_str().to_string(),
+        size_limit_enforced,
+        audio_transcoded: true,
+        encoder_used: "aac".to_string(),
+        gpu_fallback: false,
+        warnings,
+    })
+}
+
+async fn run_ffmpeg_audio_only(
+    ffmpeg_bin: &str,
+    input: &Path,
+    output: &Path,
+    copy_audio: bool,
+    audio_kbps: u32,
+) -> Result<(), String> {
+    let mut cmd = Command::new(ffmpeg_bin);
+    cmd.kill_on_drop(true)
+        .arg("-y")
+        .arg("-hide_banner")
+        .arg("-loglevel")
+        .arg("error")
+        .arg("-i")
+        .arg(input)
+        .arg("-vn")
+        .arg("-map")
+        .arg("0:a:0");
+
+    if copy_audio {
+        cmd.arg("-c:a").arg("copy");
+    } else {
+        cmd.arg("-c:a")
+            .arg("aac")
+            .arg("-b:a")
+            .arg(format!("{audio_kbps}k"));
+    }
+
+    cmd.arg("-movflags").arg("+faststart").arg(output);
+
+    let out = cmd
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| format!("Failed to spawn ffmpeg (audio-only): {e}"))?;
+
+    if !out.status.success() {
+        return Err(format!(
+            "ffmpeg audio-only processing failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
 }
 
 /// Process a downloaded video according to encoding mode and optional hard per-video max size.
@@ -370,6 +547,24 @@ pub async fn process_video(
         tokio::fs::create_dir_all(parent)
             .await
             .map_err(|e| format!("Failed to create processed dir: {e}"))?;
+    }
+
+    // Handle audio-only TikTok posts (e.g., photo-mode slideshows downloaded as .m4a/.mp3)
+    // without passing `-map 0:v:0` or wasting a GPU->CPU fallback attempt.
+    if !source.has_video {
+        if !source.has_audio {
+            return Err("Downloaded file contains neither a video nor an audio stream.".to_string());
+        }
+        return process_audio_only(
+            ffmpeg_bin,
+            ffprobe_bin,
+            input,
+            output,
+            &source,
+            mode,
+            max_size_bytes,
+        )
+        .await;
     }
 
     let needs_size_constrain = max_size_bytes
@@ -991,6 +1186,23 @@ async fn cleanup_passlogs(prefix: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codecs_label_handles_audio_only_media() {
+        let info = MediaInfo {
+            duration_secs: 60.0,
+            width: None,
+            height: None,
+            video_codec: None,
+            audio_codec: Some("aac".to_string()),
+            audio_bitrate_bps: Some(128_000),
+            has_video: false,
+            has_audio: true,
+            file_size_bytes: 972_287,
+        };
+        assert_eq!(info.codecs_label(), "none/aac");
+        assert_eq!(info.resolution_label(), None);
+    }
 
     #[test]
     fn bitrate_plan_prioritizes_audio() {
