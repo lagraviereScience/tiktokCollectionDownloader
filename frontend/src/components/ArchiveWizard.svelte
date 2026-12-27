@@ -11,7 +11,7 @@
   let discovery = $state<ProfileDiscoveryResult | null>(null);
 
   let selectedIds = $state<Set<string>>(new Set());
-  let encodingMode = $state<EncodingMode>('normal');
+  let encodingMode = $state<EncodingMode>('preserve_source');
   let maxSizeInput = $state('');
   let submitError = $state('');
   let submitting = $state(false);
@@ -185,26 +185,31 @@
 
     {#if discovery.collections.length > 0}
       <section class="card">
-        <h2>Encoding &amp; file size</h2>
+        <h2>Video quality &amp; optional compression</h2>
         <p class="muted section-desc">
-          Audio quality is always prioritized when applying a per-video size limit.
+          By default, videos are saved without compression. Re-encoding only happens if you choose a compression profile or set a maximum file size.
         </p>
 
         <div class="mode-grid">
+          <label class="mode-card" class:selected={encodingMode === 'preserve_source'}>
+            <input type="radio" name="encoding" value="preserve_source" bind:group={encodingMode} />
+            <strong>Original (Default)</strong>
+            <span>No compression. Selects a sensible ~720p source when available and keeps streams intact.</span>
+          </label>
           <label class="mode-card" class:selected={encodingMode === 'as_is'}>
             <input type="radio" name="encoding" value="as_is" bind:group={encodingMode} />
-            <strong>As is</strong>
-            <span>Preserve original quality and resolution. No transcoding unless a max size forces it.</span>
+            <strong>As is (Highest)</strong>
+            <span>No compression. Downloads the highest available quality unless a max size forces encoding.</span>
           </label>
           <label class="mode-card" class:selected={encodingMode === 'normal'}>
             <input type="radio" name="encoding" value="normal" bind:group={encodingMode} />
-            <strong>Normal</strong>
-            <span>H.264 CRF 23 (up to 1080p) + AAC 128 kbps. Balanced quality and smaller size.</span>
+            <strong>Normal compression</strong>
+            <span>Optional H.264 (up to 1080p) + AAC 128 kbps. Balanced visual quality and smaller size.</span>
           </label>
           <label class="mode-card" class:selected={encodingMode === 'aggressive'}>
             <input type="radio" name="encoding" value="aggressive" bind:group={encodingMode} />
-            <strong>Aggressive</strong>
-            <span>H.264 CRF 30 (up to 720p) + AAC 96 kbps. Maximum space savings with clear audio.</span>
+            <strong>Aggressive compression</strong>
+            <span>Optional H.264 (up to 720p) + AAC 96 kbps. Maximum space savings with clear audio.</span>
           </label>
         </div>
 
@@ -353,7 +358,7 @@
 
   .mode-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     gap: 0.75rem;
   }
 

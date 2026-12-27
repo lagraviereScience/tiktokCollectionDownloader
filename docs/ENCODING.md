@@ -4,9 +4,10 @@
 
 | Mode | Video | Audio | When used |
 |---|---|---|---|
-| `as_is` | Stream copy / MP4 remux (`+faststart`) | Stream copy | Preserves original quality when no size limit is exceeded |
-| `normal` | H.264 (`libx264`, CRF 23, `medium`, max 1080p, `yuv420p`) | AAC 128 kbps (or copy if compatible & ≤ 128 kbps) | Balanced visual quality and storage savings |
-| `aggressive` | H.264 (`libx264`, CRF 30, `fast`, max 720p, `yuv420p`) | AAC 96 kbps (or copy if compatible & ≤ 96 kbps) | Smaller files with preserved audio clarity |
+| `preserve_source` (**Default**) | No transcoding; selects non-watermarked ≤720p H.264/best source via `yt-dlp`, lossless remux (`-c copy +faststart`) | Stream copy | Default when user leaves encoding unspecified or selects Original (no compression) |
+| `as_is` | No transcoding; highest available non-watermarked source, stream copy / MP4 remux (`+faststart`) | Stream copy | Preserves highest original quality when no size limit is exceeded |
+| `normal` | H.264 (`h264_nvenc` CQ 25 / `libx264` CRF 23, max 1080p, `yuv420p`) | AAC 128 kbps (or copy if compatible & ≤ 128 kbps) | Optional balanced visual quality and storage savings |
+| `aggressive` | H.264 (`h264_nvenc` CQ 32 / `libx264` CRF 30, max 720p, `yuv420p`) | AAC 96 kbps (or copy if compatible & ≤ 96 kbps) | Optional smaller files with preserved audio clarity |
 
 ## Maximum Individual Video Size
 

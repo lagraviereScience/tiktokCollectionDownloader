@@ -52,7 +52,8 @@ export function statusBadgeClass(status: string): string {
 
 export function encodingLabel(mode: string): string {
   switch (mode) {
-    case 'as_is': return 'As is';
+    case 'preserve_source': return 'Original (no compression)';
+    case 'as_is': return 'As is (highest quality)';
     case 'normal': return 'Normal';
     case 'aggressive': return 'Aggressive';
     default: return mode;

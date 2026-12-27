@@ -1,4 +1,4 @@
-export type EncodingMode = 'as_is' | 'normal' | 'aggressive';
+export type EncodingMode = 'preserve_source' | 'as_is' | 'normal' | 'aggressive';
 
 export interface User {
   id: string;

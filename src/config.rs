@@ -13,9 +13,17 @@ pub struct AppConfig {
     pub cookie_secure: bool,
     pub public_origin: Option<String>,
     pub max_concurrent_jobs: usize,
+    pub max_concurrent_discovery: usize,
     pub max_concurrent_downloads: usize,
     pub max_concurrent_downloads_per_origin: usize,
     pub max_concurrent_compression: usize,
+    pub min_concurrent_compression: usize,
+    pub cpu_high_watermark: f64,
+    pub cpu_critical_watermark: f64,
+    pub gpu_high_watermark: f64,
+    pub gpu_critical_watermark: f64,
+    pub resource_monitor_interval_secs: u64,
+    pub resource_recovery_interval_secs: u64,
     pub download_start_interval_ms: u64,
     pub download_retry_backoff_base_secs: u64,
     pub download_retry_backoff_max_secs: u64,
@@ -51,25 +59,40 @@ impl AppConfig {
             .filter(|s| !s.is_empty());
 
         let max_concurrent_jobs = parse_clamped_usize("MAX_CONCURRENT_JOBS", 4, 1, 32);
+        let max_concurrent_discovery =
+            parse_clamped_usize("MAX_CONCURRENT_DISCOVERY", 4, 1, 8);
         let max_concurrent_downloads =
-            parse_clamped_usize("MAX_CONCURRENT_DOWNLOADS", 6, 1, HARD_MAX_DOWNLOADS);
+            parse_clamped_usize("MAX_CONCURRENT_DOWNLOADS", 10, 1, HARD_MAX_DOWNLOADS);
         let max_concurrent_downloads_per_origin = parse_clamped_usize(
             "MAX_CONCURRENT_DOWNLOADS_PER_ORIGIN",
-            4,
+            6,
             1,
             max_concurrent_downloads,
         );
 
-        // Support MAX_CONCURRENT_COMPRESSION (preferred) with fallback to legacy MAX_CONCURRENT_FFMPEG.
-        // Strictly capped at HARD_MAX_COMPRESSION (8).
-        let max_concurrent_compression = if std::env::var("MAX_CONCURRENT_COMPRESSION").is_ok() {
+        let max_concurrent_compression = if std::env::var("COMPRESSION_MAX_CONCURRENCY").is_ok() {
+            parse_clamped_usize("COMPRESSION_MAX_CONCURRENCY", 8, 1, HARD_MAX_COMPRESSION)
+        } else if std::env::var("MAX_CONCURRENT_COMPRESSION").is_ok() {
             parse_clamped_usize("MAX_CONCURRENT_COMPRESSION", 8, 1, HARD_MAX_COMPRESSION)
         } else {
             parse_clamped_usize("MAX_CONCURRENT_FFMPEG", 8, 1, HARD_MAX_COMPRESSION)
         };
+        let min_concurrent_compression =
+            parse_clamped_usize("COMPRESSION_MIN_CONCURRENCY", 0, 0, max_concurrent_compression);
+
+        let cpu_high_watermark = parse_clamped_f64("CPU_HIGH_WATERMARK", 75.0, 20.0, 99.0);
+        let cpu_critical_watermark =
+            parse_clamped_f64("CPU_CRITICAL_WATERMARK", 92.0, cpu_high_watermark, 100.0);
+        let gpu_high_watermark = parse_clamped_f64("GPU_HIGH_WATERMARK", 80.0, 20.0, 99.0);
+        let gpu_critical_watermark =
+            parse_clamped_f64("GPU_CRITICAL_WATERMARK", 95.0, gpu_high_watermark, 100.0);
+        let resource_monitor_interval_secs =
+            parse_clamped_u64("RESOURCE_MONITOR_INTERVAL_SECONDS", 5, 1, 60);
+        let resource_recovery_interval_secs =
+            parse_clamped_u64("RESOURCE_RECOVERY_INTERVAL_SECONDS", 15, 3, 300);
 
         let download_start_interval_ms =
-            parse_clamped_u64("DOWNLOAD_START_INTERVAL_MS", 250, 0, 10_000);
+            parse_clamped_u64("DOWNLOAD_START_INTERVAL_MS", 150, 0, 10_000);
         let download_retry_backoff_base_secs =
             parse_clamped_u64("DOWNLOAD_RETRY_BACKOFF_BASE_SECONDS", 2, 1, 60);
         let download_retry_backoff_max_secs = parse_clamped_u64(
@@ -107,9 +130,17 @@ impl AppConfig {
             cookie_secure,
             public_origin,
             max_concurrent_jobs,
+            max_concurrent_discovery,
             max_concurrent_downloads,
             max_concurrent_downloads_per_origin,
             max_concurrent_compression,
+            min_concurrent_compression,
+            cpu_high_watermark,
+            cpu_critical_watermark,
+            gpu_high_watermark,
+            gpu_critical_watermark,
+            resource_monitor_interval_secs,
+            resource_recovery_interval_secs,
             download_start_interval_ms,
             download_retry_backoff_base_secs,
             download_retry_backoff_max_secs,
@@ -175,6 +206,19 @@ pub fn parse_clamped_u64(name: &str, default: u64, min: u64, max: u64) -> u64 {
     }
 }
 
+pub fn parse_clamped_f64(name: &str, default: f64, min: f64, max: f64) -> f64 {
+    match std::env::var(name) {
+        Ok(raw) => match raw.trim().parse::<f64>() {
+            Ok(val) if val.is_finite() => val.clamp(min, max),
+            _ => {
+                tracing::warn!("invalid {name}='{raw}'; using default {default}");
+                default
+            }
+        },
+        Err(_) => default,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,13 +226,13 @@ mod tests {
     #[test]
     fn hard_ceilings_are_enforced() {
         std::env::set_var("TEST_CLAMP_DL", "99");
-        assert_eq!(parse_clamped_usize("TEST_CLAMP_DL", 6, 1, HARD_MAX_DOWNLOADS), 20);
+        assert_eq!(parse_clamped_usize("TEST_CLAMP_DL", 10, 1, HARD_MAX_DOWNLOADS), 20);
         std::env::set_var("TEST_CLAMP_CMP", "32");
         assert_eq!(parse_clamped_usize("TEST_CLAMP_CMP", 8, 1, HARD_MAX_COMPRESSION), 8);
         std::env::set_var("TEST_CLAMP_ZERO", "0");
         assert_eq!(parse_clamped_usize("TEST_CLAMP_ZERO", 8, 1, HARD_MAX_COMPRESSION), 1);
         std::env::set_var("TEST_CLAMP_BAD", "notanumber");
-        assert_eq!(parse_clamped_usize("TEST_CLAMP_BAD", 6, 1, HARD_MAX_DOWNLOADS), 6);
+        assert_eq!(parse_clamped_usize("TEST_CLAMP_BAD", 10, 1, HARD_MAX_DOWNLOADS), 10);
         for k in ["TEST_CLAMP_DL", "TEST_CLAMP_CMP", "TEST_CLAMP_ZERO", "TEST_CLAMP_BAD"] {
             std::env::remove_var(k);
         }

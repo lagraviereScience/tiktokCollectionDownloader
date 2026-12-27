@@ -44,7 +44,9 @@ pub struct CreateJobCollection {
 pub struct CreateJobRequest {
     pub profile_url: String,
     pub collections: Vec<CreateJobCollection>,
-    pub encoding_mode: EncodingMode,
+    /// Optional encoding mode. When omitted, defaults strictly to `preserve_source` (NO compression).
+    #[serde(default)]
+    pub encoding_mode: Option<EncodingMode>,
     /// Optional maximum size per individual video in decimal MB (1 MB = 1,000,000 bytes).
     pub max_video_size_mb: Option<f64>,
 }
@@ -174,6 +176,8 @@ pub async fn create_job(
         .sum();
 
     let mut tx = state.pool.begin().await?;
+    let resolved_encoding_mode = payload.encoding_mode.unwrap_or(EncodingMode::PreserveSource);
+
     sqlx::query(
         r#"
         INSERT INTO jobs (
@@ -186,7 +190,7 @@ pub async fn create_job(
     .bind(&user.id)
     .bind(&normalized.canonical_url)
     .bind(&normalized.username)
-    .bind(payload.encoding_mode.as_str())
+    .bind(resolved_encoding_mode.as_str())
     .bind(max_size_bytes)
     .bind(payload.collections.len() as i64)
     .bind(total_reported)

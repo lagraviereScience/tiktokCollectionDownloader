@@ -15,9 +15,11 @@ use crate::archives::zip_builder::{
 use crate::config::AppConfig;
 use crate::downloads::scheduler::{DownloadMetricsSnapshot, DownloadScheduler};
 use crate::downloads::ytdlp::{
-    download_single_video, enumerate_collection_videos, extract_origin_host, DownloadError,
+    download_single_video, enumerate_collection_videos, extract_origin_host,
+    format_selector_for_mode, DownloadError,
 };
 use crate::encoding::ffmpeg::{process_video, EncodingMode, GpuCapabilities};
+use crate::encoding::resources::AdaptivePolicy;
 use crate::encoding::scheduler::{CompressionMetricsSnapshot, CompressionScheduler};
 use crate::storage::{sanitize_path_component, Storage};
 
@@ -82,18 +84,38 @@ impl WorkerHandle {
             config.download_retry_backoff_max_secs,
             config.download_max_retries,
         );
-        let compression_scheduler =
-            CompressionScheduler::new(config.max_concurrent_compression, gpu);
+        let adaptive_policy = AdaptivePolicy {
+            max_concurrency: config.max_concurrent_compression,
+            min_concurrency: config.min_concurrent_compression,
+            cpu_high: config.cpu_high_watermark,
+            cpu_critical: config.cpu_critical_watermark,
+            gpu_high: config.gpu_high_watermark,
+            gpu_critical: config.gpu_critical_watermark,
+            monitor_interval: std::time::Duration::from_secs(config.resource_monitor_interval_secs),
+            recovery_interval: std::time::Duration::from_secs(config.resource_recovery_interval_secs),
+        };
+        let compression_scheduler = CompressionScheduler::new_with_policy(
+            config.max_concurrent_compression,
+            gpu,
+            adaptive_policy,
+            true,
+        );
 
         tracing::info!(
             max_concurrent_jobs = config.max_concurrent_jobs,
+            max_concurrent_discovery = config.max_concurrent_discovery,
             max_concurrent_downloads = config.max_concurrent_downloads,
             max_downloads_per_origin = config.max_concurrent_downloads_per_origin,
             max_concurrent_compression = compression_scheduler.max_global(),
+            min_concurrent_compression = config.min_concurrent_compression,
+            cpu_high = config.cpu_high_watermark,
+            cpu_critical = config.cpu_critical_watermark,
+            gpu_high = config.gpu_high_watermark,
+            gpu_critical = config.gpu_critical_watermark,
             gpu_nvenc_enabled = compression_scheduler.gpu_enabled(),
             download_start_interval_ms = config.download_start_interval_ms,
             ytdlp_concurrent_fragments = config.ytdlp_concurrent_fragments,
-            "initialized global download and compression schedulers"
+            "initialized global discovery, download, and adaptive compression schedulers"
         );
 
         Self {
@@ -432,69 +454,126 @@ impl WorkerHandle {
             .await
             .unwrap_or_default();
 
+        // Phase 1: Bounded parallel Collection discovery (skip already discovered on resume).
+        // Independent Collections are enumerated concurrently while preserving collection & video ordering.
         let mut discovery_errors = Vec::new();
-        for (jc_id, _cid, name, _folder, col_url, _is_fav, _pos, col_status) in &collections {
-            if self.is_cancelled(job_id, &cancel).await {
-                self.finish_cancelled(job_id).await;
-                return;
-            }
-            if col_status == "discovered" || col_status == "completed" {
-                continue;
-            }
+        let pending_cols: Vec<_> = collections
+            .iter()
+            .filter(|(_, _, _, _, _, _, _, col_status)| {
+                col_status != "discovered" && col_status != "completed"
+            })
+            .cloned()
+            .collect();
+        let already_done = collections.len() - pending_cols.len();
+        let total_cols = collections.len();
+
+        if !pending_cols.is_empty() {
             self.update_job_status(
                 job_id,
                 "discovering",
-                &format!("Discovering videos in '{name}'..."),
-                Some(name),
+                &format!(
+                    "Discovering videos in {} collection(s) in parallel ({already_done}/{total_cols} done)...",
+                    pending_cols.len()
+                ),
+                None,
                 None,
             )
             .await;
 
-            match enumerate_collection_videos(&self.config.ytdlp_bin, col_url).await {
-                Ok(entries) => {
-                    let now = Utc::now().to_rfc3339();
-                    for entry in &entries {
-                        let vid_row_id = uuid::Uuid::new_v4().to_string();
+            let disc_sem = Arc::new(Semaphore::new(self.config.max_concurrent_discovery));
+            let mut disc_set: JoinSet<(String, String, Result<Vec<crate::downloads::ytdlp::CollectionVideoEntry>, String>)> =
+                JoinSet::new();
+
+            for (jc_id, _cid, name, _folder, col_url, _is_fav, _pos, _st) in pending_cols {
+                let sem = disc_sem.clone();
+                let ytdlp_bin = self.config.ytdlp_bin.clone();
+                let tok = cancel.clone();
+                disc_set.spawn(async move {
+                    let permit = tokio::select! {
+                        p = sem.acquire_owned() => p.ok(),
+                        _ = tok.cancelled() => None,
+                    };
+                    if permit.is_none() || tok.is_cancelled() {
+                        return (jc_id, name, Err("Cancelled".to_string()));
+                    }
+                    let res = tokio::select! {
+                        r = enumerate_collection_videos(&ytdlp_bin, &col_url) => r,
+                        _ = tok.cancelled() => Err("Cancelled".to_string()),
+                    };
+                    drop(permit);
+                    (jc_id, name, res)
+                });
+            }
+
+            let mut finished_cols = already_done;
+            while let Some(joined) = disc_set.join_next().await {
+                if self.is_cancelled(job_id, &cancel).await {
+                    disc_set.abort_all();
+                    while disc_set.join_next().await.is_some() {}
+                    self.finish_cancelled(job_id).await;
+                    return;
+                }
+                let Ok((jc_id, name, res)) = joined else {
+                    continue;
+                };
+                finished_cols += 1;
+
+                match res {
+                    Ok(entries) => {
+                        let now = Utc::now().to_rfc3339();
+                        for entry in &entries {
+                            let vid_row_id = uuid::Uuid::new_v4().to_string();
+                            let _ = sqlx::query(
+                                r#"
+                                INSERT INTO job_videos (
+                                    id, job_id, job_collection_id, video_id, source_url, title, uploader,
+                                    position, status, duration_secs, created_at, updated_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+                                "#,
+                            )
+                            .bind(&vid_row_id)
+                            .bind(job_id)
+                            .bind(&jc_id)
+                            .bind(&entry.video_id)
+                            .bind(&entry.source_url)
+                            .bind(&entry.title)
+                            .bind(&entry.uploader)
+                            .bind(entry.position)
+                            .bind(entry.duration_secs)
+                            .bind(&now)
+                            .bind(&now)
+                            .execute(&self.pool)
+                            .await;
+                        }
                         let _ = sqlx::query(
-                            r#"
-                            INSERT INTO job_videos (
-                                id, job_id, job_collection_id, video_id, source_url, title, uploader,
-                                position, status, duration_secs, created_at, updated_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
-                            "#,
+                            "UPDATE job_collections SET discovered_video_count = ?, status = 'discovered' WHERE id = ?",
                         )
-                        .bind(&vid_row_id)
-                        .bind(job_id)
-                        .bind(jc_id)
-                        .bind(&entry.video_id)
-                        .bind(&entry.source_url)
-                        .bind(&entry.title)
-                        .bind(&entry.uploader)
-                        .bind(entry.position)
-                        .bind(entry.duration_secs)
-                        .bind(&now)
-                        .bind(&now)
+                        .bind(entries.len() as i64)
+                        .bind(&jc_id)
+                        .execute(&self.pool)
+                        .await;
+                        let (total_found, _, _) = self.refresh_counts(job_id).await;
+                        self.update_job_status(
+                            job_id,
+                            "discovering",
+                            &format!(
+                                "Discovered {finished_cols}/{total_cols} collections ({total_found} videos found)..."
+                            ),
+                            Some(&name),
+                            None,
+                        )
+                        .await;
+                    }
+                    Err(e) => {
+                        tracing::warn!("job {job_id} collection '{name}' discovery failed: {e}");
+                        discovery_errors.push(format!("Collection '{name}': {e}"));
+                        let _ = sqlx::query(
+                            "UPDATE job_collections SET status = 'failed' WHERE id = ?",
+                        )
+                        .bind(&jc_id)
                         .execute(&self.pool)
                         .await;
                     }
-                    let _ = sqlx::query(
-                        "UPDATE job_collections SET discovered_video_count = ?, status = 'discovered' WHERE id = ?",
-                    )
-                    .bind(entries.len() as i64)
-                    .bind(jc_id)
-                    .execute(&self.pool)
-                    .await;
-                    self.refresh_counts(job_id).await;
-                }
-                Err(e) => {
-                    tracing::warn!("job {job_id} collection '{name}' discovery failed: {e}");
-                    discovery_errors.push(format!("Collection '{name}': {e}"));
-                    let _ = sqlx::query(
-                        "UPDATE job_collections SET status = 'failed' WHERE id = ?",
-                    )
-                    .bind(jc_id)
-                    .execute(&self.pool)
-                    .await;
                 }
             }
         }
@@ -831,16 +910,17 @@ impl WorkerHandle {
         }
 
         // Stage 1: Download (skip if already downloaded & file still exists from crash recovery)
+        let format_selector = format_selector_for_mode(encoding_mode);
         let raw_path = if item.status == "downloaded" {
             match item.raw_path.as_deref().map(PathBuf::from) {
                 Some(p) if p.exists() => p,
-                _ => match self.download_with_retries(job_id, user_id, &item, downloads_dir, &cancel).await {
+                _ => match self.download_with_retries(job_id, user_id, &item, downloads_dir, format_selector, &cancel).await {
                     Some(p) => p,
                     None => return,
                 },
             }
         } else {
-            match self.download_with_retries(job_id, user_id, &item, downloads_dir, &cancel).await {
+            match self.download_with_retries(job_id, user_id, &item, downloads_dir, format_selector, &cancel).await {
                 Some(p) => p,
                 None => return,
             }
@@ -851,7 +931,7 @@ impl WorkerHandle {
             return;
         }
 
-        // Stage 2: Persist downloaded state & wait fairly for one of the global <= 8 compression slots
+        // Stage 2: Persist downloaded state & decide whether compression is needed
         let _ = sqlx::query(
             "UPDATE job_videos SET status = 'downloaded', raw_path = ?, updated_at = ? WHERE id = ?",
         )
@@ -862,21 +942,30 @@ impl WorkerHandle {
         .await;
         self.emit(job_id).await;
 
-        let Some(comp_permit) = self.compression_scheduler.acquire(user_id, &cancel).await else {
-            return;
-        };
-
-        if cancel.is_cancelled() {
-            drop(comp_permit);
-            return;
-        }
-
         let safe_title = sanitize_path_component(&item.title, &item.video_id, 48);
         let output_filename = format!("video-{:03}-{safe_title}.mp4", item.pos);
         let col_proc_dir = processed_dir.join(&item.folder_name);
         let out_path = col_proc_dir.join(&output_filename);
         let relative_path = format!("collections/{}/{output_filename}", item.folder_name);
         let passlog_prefix = downloads_dir.join(format!("passlog-{}", item.row_id));
+
+        let raw_size = tokio::fs::metadata(&raw_path).await.map(|m| m.len()).unwrap_or(0);
+        let needs_compression = !encoding_mode.is_no_compression()
+            || max_size_bytes.map(|limit| raw_size > limit).unwrap_or(false);
+
+        let comp_permit = if needs_compression {
+            let Some(p) = self.compression_scheduler.acquire(user_id, &cancel).await else {
+                return;
+            };
+            Some(p)
+        } else {
+            None
+        };
+
+        if cancel.is_cancelled() {
+            drop(comp_permit);
+            return;
+        }
 
         let _ = sqlx::query(
             "UPDATE job_videos SET status = 'encoding', updated_at = ? WHERE id = ?",
@@ -886,19 +975,24 @@ impl WorkerHandle {
         .execute(&self.pool)
         .await;
 
+        let stage_msg = if needs_compression {
+            format!("Compressing video from '{}' ({})...", item.col_name, encoding_mode.as_str())
+        } else {
+            format!("Preserving original streams from '{}' (no compression)...", item.col_name)
+        };
         self.update_job_status(
             job_id,
-            "encoding",
-            &format!(
-                "Compressing video from '{}' ({})...",
-                item.col_name,
-                encoding_mode.as_str()
-            ),
+            if needs_compression { "encoding" } else { "downloading" },
+            &stage_msg,
             Some(&item.col_name),
             Some(&item.title),
         )
         .await;
 
+        let use_gpu = comp_permit
+            .as_ref()
+            .map(|p| p.prefer_gpu)
+            .unwrap_or(false);
         let enc_start = Instant::now();
         let enc_res = process_video(
             &self.config.ffmpeg_bin,
@@ -908,7 +1002,7 @@ impl WorkerHandle {
             encoding_mode,
             max_size_bytes,
             &passlog_prefix,
-            self.compression_scheduler.gpu_enabled(),
+            use_gpu,
         )
         .await;
         let enc_elapsed_ms = enc_start.elapsed().as_millis() as u64;
@@ -991,6 +1085,7 @@ impl WorkerHandle {
         user_id: &str,
         item: &VideoWorkItem,
         downloads_dir: &PathBuf,
+        format_selector: &str,
         cancel: &CancellationToken,
     ) -> Option<PathBuf> {
         let origin = extract_origin_host(&item.source_url);
@@ -1035,6 +1130,7 @@ impl WorkerHandle {
                     downloads_dir,
                     &item.video_id,
                     self.config.ytdlp_concurrent_fragments,
+                    format_selector,
                 ) => r,
                 _ = cancel.cancelled() => {
                     drop(dl_permit);

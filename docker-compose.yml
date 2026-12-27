@@ -12,7 +12,7 @@ x-logging: &default-logging
 
 services:
   exit-tiktok:
-    image: exit-tiktok:0.3.1
+    image: exit-tiktok:0.4.0
     container_name: exit-tiktok
     pull_policy: never
     restart: unless-stopped
@@ -32,10 +32,18 @@ services:
       NVIDIA_VISIBLE_DEVICES: "all"
       NVIDIA_DRIVER_CAPABILITIES: "compute,video,utility"
       MAX_CONCURRENT_JOBS: "4"
-      MAX_CONCURRENT_DOWNLOADS: "6"
-      MAX_CONCURRENT_DOWNLOADS_PER_ORIGIN: "4"
-      MAX_CONCURRENT_COMPRESSION: "8"
-      DOWNLOAD_START_INTERVAL_MS: "250"
+      MAX_CONCURRENT_DISCOVERY: "4"
+      MAX_CONCURRENT_DOWNLOADS: "10"
+      MAX_CONCURRENT_DOWNLOADS_PER_ORIGIN: "6"
+      COMPRESSION_MAX_CONCURRENCY: "8"
+      COMPRESSION_MIN_CONCURRENCY: "0"
+      CPU_HIGH_WATERMARK: "75"
+      CPU_CRITICAL_WATERMARK: "92"
+      GPU_HIGH_WATERMARK: "80"
+      GPU_CRITICAL_WATERMARK: "95"
+      RESOURCE_MONITOR_INTERVAL_SECONDS: "5"
+      RESOURCE_RECOVERY_INTERVAL_SECONDS: "15"
+      DOWNLOAD_START_INTERVAL_MS: "150"
       DOWNLOAD_RETRY_BACKOFF_BASE_SECONDS: "2"
       DOWNLOAD_RETRY_BACKOFF_MAX_SECONDS: "60"
       DOWNLOAD_MAX_RETRIES: "3"

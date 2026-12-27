@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -8,14 +8,20 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::HARD_MAX_COMPRESSION;
 use crate::encoding::ffmpeg::GpuCapabilities;
+use crate::encoding::resources::{
+    compute_adaptive_decision, AdaptivePolicy, ResourceMonitor, ResourceSnapshot,
+};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CompressionMetricsSnapshot {
     pub active_compression: usize,
     pub queued_compression: usize,
     pub max_compression: usize,
+    pub effective_target: usize,
     pub max_observed_active: usize,
+    pub throttle_events: u64,
     pub gpu_available: bool,
+    pub prefer_gpu: bool,
     pub gpu_encoder: Option<String>,
     pub gpu_detail: String,
     pub gpu_completed: u64,
@@ -26,6 +32,7 @@ pub struct CompressionMetricsSnapshot {
     pub original_bytes_total: u64,
     pub final_bytes_total: u64,
     pub avg_compression_ms: u64,
+    pub resources: ResourceSnapshot,
 }
 
 #[derive(Default)]
@@ -33,6 +40,7 @@ struct CompressionQueueState {
     user_order: VecDeque<String>,
     queues: HashMap<String, VecDeque<PendingCompression>>,
     active_global: usize,
+    effective_target: usize,
     max_observed_active: usize,
 }
 
@@ -45,6 +53,7 @@ struct PendingCompression {
 /// Guarantees `active_gpu + active_cpu <= max_compression <= 8` at all times.
 pub struct CompressionPermit {
     scheduler: Arc<CompressionSchedulerInner>,
+    pub prefer_gpu: bool,
 }
 
 impl Drop for CompressionPermit {
@@ -61,10 +70,14 @@ impl Drop for CompressionPermit {
 struct CompressionSchedulerInner {
     max_global: usize,
     gpu: GpuCapabilities,
+    policy: AdaptivePolicy,
+    prefer_gpu: AtomicBool,
     state: Mutex<CompressionQueueState>,
+    resources: Mutex<ResourceSnapshot>,
     notify: Notify,
     active_atomic: AtomicUsize,
     max_observed_atomic: AtomicUsize,
+    throttle_events: AtomicU64,
     gpu_completed: AtomicU64,
     cpu_completed: AtomicU64,
     copy_completed: AtomicU64,
@@ -95,13 +108,44 @@ pub struct CompressionScheduler {
 impl CompressionScheduler {
     pub fn new(max_global: usize, gpu: GpuCapabilities) -> Self {
         let clamped = max_global.clamp(1, HARD_MAX_COMPRESSION);
+        let policy = AdaptivePolicy {
+            max_concurrency: clamped,
+            min_concurrency: 0,
+            cpu_high: 75.0,
+            cpu_critical: 92.0,
+            gpu_high: 80.0,
+            gpu_critical: 95.0,
+            monitor_interval: std::time::Duration::from_secs(5),
+            recovery_interval: std::time::Duration::from_secs(15),
+        };
+        Self::new_with_policy(clamped, gpu, policy, false)
+    }
+
+    pub fn new_with_policy(
+        max_global: usize,
+        gpu: GpuCapabilities,
+        mut policy: AdaptivePolicy,
+        spawn_monitor: bool,
+    ) -> Self {
+        let clamped = max_global.clamp(1, HARD_MAX_COMPRESSION);
+        policy.max_concurrency = clamped;
+        policy.min_concurrency = policy.min_concurrency.min(clamped);
+        let gpu_avail = gpu.nvenc_available;
+
         let inner = Arc::new(CompressionSchedulerInner {
             max_global: clamped,
             gpu,
-            state: Mutex::new(CompressionQueueState::default()),
+            policy,
+            prefer_gpu: AtomicBool::new(gpu_avail),
+            state: Mutex::new(CompressionQueueState {
+                effective_target: clamped,
+                ..Default::default()
+            }),
+            resources: Mutex::new(ResourceSnapshot::default()),
             notify: Notify::new(),
             active_atomic: AtomicUsize::new(0),
             max_observed_atomic: AtomicUsize::new(0),
+            throttle_events: AtomicU64::new(0),
             gpu_completed: AtomicU64::new(0),
             cpu_completed: AtomicU64::new(0),
             copy_completed: AtomicU64::new(0),
@@ -114,6 +158,9 @@ impl CompressionScheduler {
         });
         let sched = Self { inner };
         sched.spawn_dispatcher();
+        if spawn_monitor {
+            sched.spawn_resource_monitor();
+        }
         sched
     }
 
@@ -125,6 +172,58 @@ impl CompressionScheduler {
         self.inner.max_global
     }
 
+    fn spawn_resource_monitor(&self) {
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let mut monitor = ResourceMonitor::new();
+            let mut interval = tokio::time::interval(inner.policy.monitor_interval);
+            loop {
+                interval.tick().await;
+                let snap = monitor.sample(inner.gpu.nvenc_available).await;
+
+                let (prev_target, next_target, prefer_gpu, reason) = {
+                    let mut st = inner.state.lock().await;
+                    let prev = st.effective_target;
+                    let (next, pref, rsn) = compute_adaptive_decision(
+                        prev,
+                        snap.cpu_util_pct,
+                        snap.gpu_util_pct,
+                        inner.gpu.nvenc_available,
+                        &inner.policy,
+                        monitor.secs_since_last_increase(),
+                    );
+                    st.effective_target = next.min(inner.max_global);
+                    (prev, st.effective_target, pref, rsn)
+                };
+
+                inner.prefer_gpu.store(prefer_gpu, Ordering::Relaxed);
+                *inner.resources.lock().await = snap.clone();
+
+                if next_target < prev_target {
+                    inner.throttle_events.fetch_add(1, Ordering::Relaxed);
+                    tracing::info!(
+                        prev_target,
+                        next_target,
+                        cpu_pct = snap.cpu_util_pct,
+                        gpu_pct = ?snap.gpu_util_pct,
+                        reason = reason.unwrap_or("pressure"),
+                        "adaptive compression scheduler throttled new admissions"
+                    );
+                } else if next_target > prev_target {
+                    monitor.mark_increased();
+                    tracing::info!(
+                        prev_target,
+                        next_target,
+                        cpu_pct = snap.cpu_util_pct,
+                        gpu_pct = ?snap.gpu_util_pct,
+                        "adaptive compression scheduler stepped target back up"
+                    );
+                    inner.notify.notify_one();
+                }
+            }
+        });
+    }
+
     fn spawn_dispatcher(&self) {
         let inner = self.inner.clone();
         tokio::spawn(async move {
@@ -132,7 +231,6 @@ impl CompressionScheduler {
                 {
                     let mut st = inner.state.lock().await;
 
-                    // Prune cancelled/dropped waiters
                     let users: Vec<String> = st.user_order.iter().cloned().collect();
                     for u in users {
                         if let Some(q) = st.queues.get_mut(&u) {
@@ -150,8 +248,9 @@ impl CompressionScheduler {
                         .collect();
                     st.user_order = active_users.into();
 
-                    // Dispatch in fair round-robin order across users up to hard global ceiling
-                    while st.active_global < inner.max_global && !st.user_order.is_empty() {
+                    // Admit up to min(effective_target, max_global <= 8) in fair round-robin order
+                    let limit = st.effective_target.min(inner.max_global);
+                    while st.active_global < limit && !st.user_order.is_empty() {
                         let Some(uid) = st.user_order.pop_front() else {
                             break;
                         };
@@ -182,6 +281,7 @@ impl CompressionScheduler {
 
                                 let permit = CompressionPermit {
                                     scheduler: inner.clone(),
+                                    prefer_gpu: inner.prefer_gpu.load(Ordering::Relaxed),
                                 };
                                 if item.grant.send(permit).is_err() {
                                     st.active_global = st.active_global.saturating_sub(1);
@@ -265,13 +365,17 @@ impl CompressionScheduler {
         let queued: usize = st.queues.values().map(|q| q.len()).sum();
         let completed = self.inner.total_completed.load(Ordering::Relaxed);
         let total_ms = self.inner.total_encode_ms.load(Ordering::Relaxed);
+        let resources = self.inner.resources.lock().await.clone();
 
         CompressionMetricsSnapshot {
             active_compression: st.active_global,
             queued_compression: queued,
             max_compression: self.inner.max_global,
+            effective_target: st.effective_target,
             max_observed_active: st.max_observed_active,
+            throttle_events: self.inner.throttle_events.load(Ordering::Relaxed),
             gpu_available: self.inner.gpu.nvenc_available,
+            prefer_gpu: self.inner.prefer_gpu.load(Ordering::Relaxed),
             gpu_encoder: self.inner.gpu.encoder_name.clone(),
             gpu_detail: self.inner.gpu.detail.clone(),
             gpu_completed: self.inner.gpu_completed.load(Ordering::Relaxed),
@@ -282,6 +386,7 @@ impl CompressionScheduler {
             original_bytes_total: self.inner.original_bytes_total.load(Ordering::Relaxed),
             final_bytes_total: self.inner.final_bytes_total.load(Ordering::Relaxed),
             avg_compression_ms: if completed > 0 { total_ms / completed } else { 0 },
+            resources,
         }
     }
 }
@@ -293,7 +398,6 @@ mod tests {
 
     #[tokio::test]
     async fn strictly_enforces_hard_limit_of_8_across_users_and_jobs() {
-        // Deliberately request 32; scheduler MUST clamp to HARD_MAX_COMPRESSION (8)
         let sched = CompressionScheduler::new(32, GpuCapabilities::cpu_only("test"));
         assert_eq!(sched.max_global(), 8);
 
@@ -301,7 +405,6 @@ mod tests {
         let max_seen = Arc::new(AtomicUsize::new(0));
         let cancel = CancellationToken::new();
 
-        // 24 concurrent videos across 4 users
         let mut handles = Vec::new();
         for i in 0..24 {
             let s = sched.clone();

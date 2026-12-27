@@ -8,14 +8,22 @@ use tokio::process::Command;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EncodingMode {
+    PreserveSource,
     AsIs,
     Normal,
     Aggressive,
 }
 
+impl Default for EncodingMode {
+    fn default() -> Self {
+        Self::PreserveSource
+    }
+}
+
 impl EncodingMode {
     pub fn as_str(&self) -> &'static str {
         match self {
+            Self::PreserveSource => "preserve_source",
             Self::AsIs => "as_is",
             Self::Normal => "normal",
             Self::Aggressive => "aggressive",
@@ -26,8 +34,14 @@ impl EncodingMode {
         match s {
             "normal" => Self::Normal,
             "aggressive" => Self::Aggressive,
-            _ => Self::AsIs,
+            "as_is" => Self::AsIs,
+            "preserve_source" => Self::PreserveSource,
+            _ => Self::PreserveSource,
         }
+    }
+
+    pub fn is_no_compression(&self) -> bool {
+        matches!(self, Self::PreserveSource | Self::AsIs)
     }
 }
 
@@ -220,7 +234,7 @@ pub fn calculate_bitrate_plan(
         0.0
     } else {
         match mode {
-            EncodingMode::AsIs => 160.0,
+            EncodingMode::PreserveSource | EncodingMode::AsIs => 160.0,
             EncodingMode::Normal => 128.0,
             EncodingMode::Aggressive => 96.0,
         }
@@ -373,7 +387,7 @@ async fn process_audio_only(
         .unwrap_or(false);
 
     let desired_kbps = match mode {
-        EncodingMode::AsIs => 192u32,
+        EncodingMode::PreserveSource | EncodingMode::AsIs => 192u32,
         EncodingMode::Normal => 128u32,
         EncodingMode::Aggressive => 96u32,
     };
@@ -571,8 +585,8 @@ pub async fn process_video(
         .map(|limit| source.file_size_bytes > limit)
         .unwrap_or(false);
 
-    // Step 1: AsIs remux / copy when no size limit is exceeded
-    if matches!(mode, EncodingMode::AsIs) && !needs_size_constrain {
+    // Step 1: PreserveSource / AsIs lossless remux/copy when no size limit is exceeded (NO transcoding)
+    if mode.is_no_compression() && !needs_size_constrain {
         let remux_ok = run_ffmpeg_remux(ffmpeg_bin, input, output).await.is_ok();
         if !remux_ok {
             tokio::fs::copy(input, output)
@@ -605,11 +619,11 @@ pub async fn process_video(
     }
 
     // Step 2: Normal / Aggressive quality encode (GPU NVENC first when available, else CPU libx264)
-    if !needs_size_constrain && !matches!(mode, EncodingMode::AsIs) {
+    if !needs_size_constrain && !mode.is_no_compression() {
         let (crf, cq, cpu_preset, gpu_preset, max_h, audio_kbps) = match mode {
             EncodingMode::Normal => ("23", "25", "medium", "p4", 1080u32, 128u32),
             EncodingMode::Aggressive => ("30", "32", "fast", "p5", 720u32, 96u32),
-            EncodingMode::AsIs => unreachable!(),
+            EncodingMode::PreserveSource | EncodingMode::AsIs => unreachable!(),
         };
         let copy_audio = source.has_audio
             && source.audio_codec.as_deref() == Some("aac")

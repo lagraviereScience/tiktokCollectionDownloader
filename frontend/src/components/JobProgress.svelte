@@ -2,6 +2,7 @@
   import { api, ApiError } from '../lib/api';
   import { encodingLabel, formatBytes, formatDate, formatTimeRemaining, isArchiveExpired, isTerminalStatus, statusBadgeClass, statusLabel } from '../lib/format';
   import type { JobDetail } from '../lib/types';
+  import MinerProgress from './MinerProgress.svelte';
 
   let { jobId, onBack, onDeleted }: { jobId: string; onBack: () => void; onDeleted: () => void } = $props();
 
@@ -161,6 +162,12 @@
           Available until {formatDate(detail.artifacts_expire_at)} ({formatTimeRemaining(detail.artifacts_expire_at)}). All downloaded files and the ZIP archive are automatically deleted 24 hours after completion.
         </div>
       {/if}
+
+      <MinerProgress
+        {percent}
+        status={detail.status}
+        encodingMode={detail.encoding_mode}
+      />
 
       <p class="stage">{detail.stage_message}</p>
 

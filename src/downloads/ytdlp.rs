@@ -193,6 +193,20 @@ pub async fn enumerate_collection_videos(
     Ok(entries)
 }
 
+/// Choose the best yt-dlp format selector for the requested encoding mode.
+/// - `preserve_source` (default, no compression): prefer mid-level <=720p H.264 (non-watermarked)
+///   for universal offline playback without transcoding; fall back to <=720p any codec, then best
+///   available non-watermarked source (including audio-only TikTok posts).
+/// - `as_is` / `normal` / `aggressive`: best non-watermarked source.
+pub fn format_selector_for_mode(mode: crate::encoding::ffmpeg::EncodingMode) -> &'static str {
+    match mode {
+        crate::encoding::ffmpeg::EncodingMode::PreserveSource => {
+            "bestvideo[height<=720][vcodec^=avc][format_id!=download]+bestaudio/best[height<=720][vcodec^=avc][format_id!=download]/bestvideo[height<=720][format_id!=download]+bestaudio/best[height<=720][format_id!=download]/best[format_id!=download]/best"
+        }
+        _ => "bestvideo[format_id!=download]+bestaudio/best[format_id!=download]/best",
+    }
+}
+
 /// Download a single TikTok video into `target_dir/<video_id>.<ext>` using yt-dlp.
 /// Returns the actual downloaded file path and its size in bytes.
 /// Retries & backoff are coordinated by the global DownloadScheduler; yt-dlp's own
@@ -203,6 +217,7 @@ pub async fn download_single_video(
     target_dir: &Path,
     video_id: &str,
     concurrent_fragments: u32,
+    format_selector: &str,
 ) -> Result<(PathBuf, u64), DownloadError> {
     validate_video_url(video_url).map_err(|e| DownloadError {
         kind: DownloadErrorKind::Permanent,
@@ -245,7 +260,7 @@ pub async fn download_single_video(
             .arg("--retry-sleep")
             .arg("fragment:exp=1:10")
             .arg("-f")
-            .arg("bestvideo+bestaudio/best")
+            .arg(format_selector)
             .arg("--merge-output-format")
             .arg("mp4")
             .arg("-o")
