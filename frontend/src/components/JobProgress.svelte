@@ -163,10 +163,24 @@
         </div>
       {/if}
 
+      {#if !isTerminalStatus(detail.status)}
+        <div class="bg-notice mt" role="status">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+            <polyline points="22 4 12 14.01 9 11.01" />
+          </svg>
+          <span>
+            You're all set! Your download will continue in the background. You can safely close this tab or your browser and come back later to retrieve your ZIP archive.
+          </span>
+        </div>
+      {/if}
+
       <MinerProgress
         {percent}
         status={detail.status}
         encodingMode={detail.encoding_mode}
+        completedVideos={detail.completed_videos}
+        jobKey={detail.id}
       />
 
       <p class="stage">{detail.stage_message}</p>
@@ -254,6 +268,26 @@
   .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
   .stage { margin: 1.15rem 0 0.65rem; font-size: 0.94rem; }
   .mt { margin-top: 1rem; }
+
+  .bg-notice {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.65rem;
+    padding: 0.85rem 1rem;
+    border-radius: var(--radius-sm);
+    background: var(--ok-bg);
+    color: var(--ok-text);
+    border: 1px solid rgba(52, 199, 134, 0.35);
+    font-size: 0.92rem;
+    line-height: 1.48;
+  }
+  :global(html[data-theme='light']) .bg-notice {
+    border-color: rgba(21, 128, 61, 0.25);
+  }
+  .bg-notice svg {
+    flex-shrink: 0;
+    margin-top: 0.1rem;
+  }
 
   .progress-track {
     width: 100%;

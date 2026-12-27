@@ -68,7 +68,9 @@ pub fn classify_ytdlp_error(stderr: &str) -> DownloadError {
         || lower.contains("unexpected video host")
     {
         DownloadErrorKind::Permanent
-    } else if lower.contains("timed out")
+    } else if lower.contains("unexpected response from webpage request")
+        || lower.contains("unable to extract universal data")
+        || lower.contains("timed out")
         || lower.contains("timeout")
         || lower.contains("connection reset")
         || lower.contains("connection refused")
@@ -337,6 +339,13 @@ mod tests {
         );
         assert_eq!(
             classify_ytdlp_error("ERROR: Connection reset by peer").kind,
+            DownloadErrorKind::Transient
+        );
+        assert_eq!(
+            classify_ytdlp_error(
+                "ERROR: [TikTok] 7681775125745700118: Unexpected response from webpage request; please report this issue on https://github.com/yt-dlp/yt-dlp/issues?q="
+            )
+            .kind,
             DownloadErrorKind::Transient
         );
     }

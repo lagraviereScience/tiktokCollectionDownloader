@@ -50,7 +50,17 @@ On container startup, `recover_interrupted_jobs()` resets any job in `discoverin
 - Videos interrupted mid-`downloading` revert to `pending`.
 - Completed videos remain `completed` so work is never duplicated.
 
-## Global Parallel Pipeline (v0.3.0)
+## Frontend & UX Notes (v0.5.0)
+- `ArchiveWizard.svelte`: explicit URL helper above the input, `type="url"`, `autocomplete="off"`, `novalidate`, non-login field ID/name, and password-manager ignore attributes (`data-lpignore`, `data-1p-ignore`, `data-form-type="other"`). Favorites warning renders only after successful discovery when `open_favorite === false && collections.length <= 1`. Top-of-list and bottom **Download** buttons share the exact same `launchDownload()` handler and `submitting` guard.
+- `MinerProgress.svelte`: inline SVG + CSS articulated girl miner swinging her pickaxe with upper arm, forearm, hand, torso lean, wall sparks/rocks/dust puffs, and trailing mining cart. Gold nuggets are deduplicated by stable video ID per job (`seenKey`/`seenCompleted`) so SSE replays, reconnects, and refreshes never double-count; large Collections cap rendered SVG nuggets at 14 with an exact numeric badge. Respects `prefers-reduced-motion` and supports dark/light themes.
+- `JobProgress.svelte`: displays the reassuring light-green background-job banner confirming server-side execution survives tab/browser closure.
+- `HelpView.svelte` & `FreeSoftwareView.svelte`: accessible from top-right **Help** nav and the persistent footer link on every main-app page. Verified licenses reflect the actual build (including Debian Bookworm FFmpeg 5.1.9 compiled with `--enable-gpl` → **GPLv2+**). `offline-viewer/` remains completely independent with zero external URLs.
+
+## `yt-dlp` Reliability & Pinned Runtime (v0.5.0)
+- `Dockerfile` pins `yt-dlp[default,curl-cffi]==2026.12.12` and `curl-cffi==0.17.1`.
+- `classify_ytdlp_error()` in `src/downloads/ytdlp.rs` classifies `"unexpected response from webpage request"` and `"unable to extract universal data"` as `DownloadErrorKind::Transient`, triggering bounded exponential backoff + jitter instead of failing permanently on transient TikTok webpage/challenge responses.
+
+## Global Parallel Pipeline (v0.3.0–v0.4.0)
 
 ```text
 Collection discovery -> DownloadScheduler (global <= 20, default 6, per-origin <= 4)

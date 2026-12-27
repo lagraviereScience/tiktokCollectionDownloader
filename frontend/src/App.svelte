@@ -6,10 +6,15 @@
   import ArchiveWizard from './components/ArchiveWizard.svelte';
   import JobProgress from './components/JobProgress.svelte';
   import JobHistory from './components/JobHistory.svelte';
+  import HelpView from './components/HelpView.svelte';
+  import FreeSoftwareView from './components/FreeSoftwareView.svelte';
+
+  type View = 'archive' | 'history' | 'job' | 'help' | 'credits';
 
   let user = $state<User | null>(null);
   let checkingAuth = $state(true);
-  let view = $state<'archive' | 'history' | 'job'>('archive');
+  let view = $state<View>('archive');
+  let previousView = $state<View>('archive');
   let activeJobId = $state<string | null>(null);
 
   $effect(() => {
@@ -23,21 +28,35 @@
       .finally(() => { checkingAuth = false; });
   });
 
+  function navigate(next: View) {
+    if (view !== 'help' && view !== 'credits') {
+      previousView = view;
+    }
+    view = next;
+  }
+
+  function goBackFromInfo() {
+    view = previousView === 'job' && !activeJobId ? 'history' : previousView;
+  }
+
   async function logout() {
     await api.logout();
     user = null;
     view = 'archive';
+    previousView = 'archive';
     activeJobId = null;
   }
 
   function onJobCreated(job: JobSummary) {
     activeJobId = job.id;
     view = 'job';
+    previousView = 'job';
   }
 
   function openJob(id: string) {
     activeJobId = id;
     view = 'job';
+    previousView = 'job';
   }
 </script>
 
@@ -46,7 +65,7 @@
     <button
       class="brand"
       type="button"
-      onclick={() => { view = 'archive'; }}
+      onclick={() => { view = 'archive'; previousView = 'archive'; }}
     >
       <span class="brand-mark" aria-hidden="true">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -65,7 +84,7 @@
             class:btn-secondary={view === 'archive'}
             class:btn-ghost={view !== 'archive'}
             type="button"
-            onclick={() => { view = 'archive'; }}
+            onclick={() => navigate('archive')}
           >
             New archive
           </button>
@@ -74,7 +93,7 @@
             class:btn-secondary={view === 'history' || view === 'job'}
             class:btn-ghost={view !== 'history' && view !== 'job'}
             type="button"
-            onclick={() => { view = 'history'; }}
+            onclick={() => navigate('history')}
           >
             History
           </button>
@@ -82,20 +101,33 @@
         <span class="user-pill">{user.login}</span>
         <button class="btn btn-ghost" type="button" onclick={logout}>Sign out</button>
       {/if}
+      <button
+        class="btn"
+        class:btn-secondary={view === 'help'}
+        class:btn-ghost={view !== 'help'}
+        type="button"
+        onclick={() => navigate('help')}
+      >
+        Help
+      </button>
       <ThemeToggle />
     </div>
   </header>
 
   <main class="main">
-    {#if checkingAuth}
+    {#if view === 'help'}
+      <HelpView onBack={goBackFromInfo} />
+    {:else if view === 'credits'}
+      <FreeSoftwareView onBack={goBackFromInfo} />
+    {:else if checkingAuth}
       <div class="loading muted">Loading...</div>
     {:else if !user}
-      <AuthView onAuthenticated={(u) => { user = u; view = 'archive'; }} />
+      <AuthView onAuthenticated={(u) => { user = u; view = 'archive'; previousView = 'archive'; }} />
     {:else if view === 'job' && activeJobId}
       <JobProgress
         jobId={activeJobId}
-        onBack={() => { view = 'history'; }}
-        onDeleted={() => { activeJobId = null; view = 'history'; }}
+        onBack={() => { view = 'history'; previousView = 'history'; }}
+        onDeleted={() => { activeJobId = null; view = 'history'; previousView = 'history'; }}
       />
     {:else if view === 'history'}
       <JobHistory onSelectJob={openJob} />
@@ -103,6 +135,16 @@
       <ArchiveWizard {onJobCreated} />
     {/if}
   </main>
+
+  <footer class="footer">
+    <button
+      type="button"
+      class="footer-link"
+      onclick={() => navigate('credits')}
+    >
+      This Was Made Possible With Free Software
+    </button>
+  </footer>
 </div>
 
 <style>
@@ -148,12 +190,14 @@
   .nav-right {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
 
   .nav-links {
     display: flex;
-    gap: 0.3rem;
+    gap: 0.25rem;
   }
 
   .user-pill {
@@ -163,10 +207,11 @@
   }
 
   .main {
+    flex: 1;
     width: 100%;
     max-width: 960px;
     margin: 0 auto;
-    padding: 1.75rem 1.5rem 4rem;
+    padding: 1.75rem 1.5rem 2.5rem;
   }
 
   .loading {
@@ -174,9 +219,34 @@
     padding: 4rem 1rem;
   }
 
+  .footer {
+    border-top: 1px solid var(--border);
+    padding: 1.15rem 1.5rem;
+    text-align: center;
+    background: var(--bg);
+  }
+
+  .footer-link {
+    border: 0;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.85rem;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    transition: color 130ms ease;
+  }
+  .footer-link:hover { color: var(--accent); }
+  .footer-link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+    border-radius: 4px;
+  }
+
   @media (max-width: 680px) {
     .topbar { padding: 0.7rem 0.9rem; flex-wrap: wrap; }
     .user-pill { display: none; }
-    .main { padding: 1.25rem 0.9rem 3rem; }
+    .main { padding: 1.25rem 0.9rem 2rem; }
   }
 </style>

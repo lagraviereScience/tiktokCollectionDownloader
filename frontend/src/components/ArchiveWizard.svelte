@@ -26,6 +26,18 @@
     selectedCollections.reduce((sum, c) => sum + (c.video_count || 0), 0)
   );
 
+  // Only show the Favorites warning after a successful discovery when 0 or 1 Collections
+  // were found AND TikTok explicitly reported openFavorite === false.
+  const showFavoritesWarning = $derived(
+    Boolean(
+      discovery &&
+      !discoverError &&
+      discovery.open_favorite === false &&
+      discovery.collections.length <= 1 &&
+      discovery.favorites_note
+    )
+  );
+
   async function runDiscover(e: SubmitEvent) {
     e.preventDefault();
     discoverError = '';
@@ -35,7 +47,7 @@
 
     const trimmed = profileUrl.trim();
     if (!trimmed) {
-      discoverError = 'Enter a TikTok profile URL such as https://www.tiktok.com/@username';
+      discoverError = 'Enter a TikTok profile URL, for example: https://www.tiktok.com/@username';
       return;
     }
 
@@ -68,11 +80,11 @@
   }
 
   async function launchDownload() {
-    if (!discovery) return;
+    if (!discovery || submitting) return;
     submitError = '';
 
     if (selectedCollections.length === 0) {
-      submitError = 'Select at least one Collection to archive.';
+      submitError = 'Select at least one Collection to download.';
       return;
     }
 
@@ -117,18 +129,38 @@
       Enter your TikTok profile URL to discover publicly visible Collections.
     </p>
 
-    <form class="discover-form" onsubmit={runDiscover}>
-      <input
-        class="input"
-        type="text"
-        bind:value={profileUrl}
-        placeholder="https://www.tiktok.com/@username"
-        aria-label="TikTok profile URL"
-        required
-      />
-      <button class="btn btn-primary" type="submit" disabled={discovering}>
-        {discovering ? 'Discovering...' : 'Discover'}
-      </button>
+    <form class="discover-form" onsubmit={runDiscover} autocomplete="off" novalidate>
+      <div class="profile-field">
+        <label class="profile-label" for="tiktok-archive-profile-url">
+          TikTok profile URL
+        </label>
+        <p class="url-example" id="tiktok-url-example">
+          Example: <code>https://www.tiktok.com/@username</code> — enter the profile link, not a video or Collection link.
+        </p>
+        <div class="discover-row">
+          <input
+            id="tiktok-archive-profile-url"
+            name="tiktok-archive-profile-url"
+            class="input"
+            type="url"
+            inputmode="url"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
+            aria-describedby="tiktok-url-example"
+            bind:value={profileUrl}
+            placeholder="https://www.tiktok.com/@username"
+            required
+          />
+          <button class="btn btn-primary discover-btn" type="submit" disabled={discovering}>
+            {discovering ? 'Discovering...' : 'Discover'}
+          </button>
+        </div>
+      </div>
     </form>
 
     {#if discoverError}
@@ -151,7 +183,7 @@
         </div>
       </div>
 
-      {#if discovery.favorites_note}
+      {#if showFavoritesWarning}
         <div class="alert alert-warn mb">{discovery.favorites_note}</div>
       {/if}
 
@@ -160,6 +192,24 @@
       {/each}
 
       {#if discovery.collections.length > 0}
+        <div class="top-download-bar">
+          <span class="top-download-meta tabular">
+            {selectedCollections.length} selected · ~{totalSelectedVideos} videos
+          </span>
+          <button
+            class="btn btn-primary"
+            type="button"
+            disabled={submitting || selectedCollections.length === 0}
+            onclick={launchDownload}
+          >
+            {submitting ? 'Starting job...' : `Download (${selectedCollections.length})`}
+          </button>
+        </div>
+
+        {#if submitError}
+          <div class="alert alert-error mb">{submitError}</div>
+        {/if}
+
         <div class="collections-list">
           {#each discovery.collections as col (col.collection_id)}
             <label class="col-item" class:checked={selectedIds.has(col.collection_id)}>
@@ -239,7 +289,7 @@
       <section class="card review-card">
         <div class="review-summary">
           <div>
-            <h2>Ready to archive</h2>
+            <h2>Ready to download</h2>
             <p class="muted tabular">
               @{discovery.username} · {selectedCollections.length} Collection{selectedCollections.length === 1 ? '' : 's'} · ~{totalSelectedVideos} videos · {encodingLabel(encodingMode)}{maxSizeInput.trim() ? ` · max ${maxSizeInput.trim()} MB/video` : ''}
             </p>
@@ -286,9 +336,42 @@
   .mt-sm { margin-top: 0.65rem; }
   .mb { margin-bottom: 0.85rem; }
 
-  .discover-form {
+  .profile-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .profile-label {
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .url-example {
+    margin: 0 0 0.25rem;
+    font-size: 0.84rem;
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+
+  .url-example code {
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    color: var(--text);
+    background: var(--bg-elev-2);
+    padding: 0.1rem 0.38rem;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+  }
+
+  .discover-row {
     display: flex;
     gap: 0.65rem;
+  }
+
+  .discover-btn {
+    flex-shrink: 0;
   }
 
   .col-head {
@@ -303,6 +386,24 @@
   .col-actions {
     display: flex;
     gap: 0.5rem;
+  }
+
+  .top-download-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.72rem 0.95rem;
+    margin-bottom: 0.85rem;
+    border-radius: var(--radius-sm);
+    background: var(--bg-elev-2);
+    border: 1px solid var(--border);
+  }
+
+  .top-download-meta {
+    font-size: 0.88rem;
+    color: var(--text-muted);
   }
 
   .collections-list {
@@ -442,7 +543,7 @@
   }
 
   @media (max-width: 720px) {
-    .discover-form { flex-direction: column; }
+    .discover-row { flex-direction: column; }
     .mode-grid { grid-template-columns: 1fr; }
   }
 </style>

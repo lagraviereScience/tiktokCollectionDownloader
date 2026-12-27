@@ -9,25 +9,25 @@ Mandatory stack implemented:
 - Offline viewer: Self-contained HTML/CSS/JS inside every ZIP (zero external network calls)
 - Downloading: `yt-dlp` 2026.12.12 with `curl_cffi` impersonation (`tiktok:collection` extractor)
 - Media processing: `ffmpeg` + `ffprobe` (5.1.9 in container)
-- Deployment: Multi-stage Docker image (`exit-tiktok:0.4.0`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `209`, existing Traefik (`https://tiktok.kouskous.stream`)
+- Deployment: Multi-stage Docker image (`exit-tiktok:0.5.0`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `209`, existing Traefik (`https://tiktok.kouskous.stream`)
 
 ## B. Current project status
-- Overall status: Deployed & live (functional MVP+ complete; see Section J for remaining verification items)
-- Current phase: Phase 9 — Final review & documentation
-- Main frontend: Implemented & built cleanly
-- Backend: Implemented, 12/12 unit tests passing, live E2E smoke tests passing
+- Overall status: Deployed & live (`exit-tiktok:0.5.0` healthy)
+- Current phase: v0.5.0 UI/UX refinements, Help & Free Software pages, and `yt-dlp` transient webpage retry fix complete
+- Main frontend: Implemented, built cleanly, live verified
+- Backend: Implemented, 32/32 release unit tests passing, live health & `yt-dlp` smoke download verified
 - Offline application: Implemented & verified zero external URLs
-- Docker deployment: Built locally (`exit-tiktok:0.4.0`), deployed via Portainer (stack `209`), container healthy with RTX 4060 Ti NVENC active
+- Docker deployment: Built locally (`exit-tiktok:0.5.0`, `de3c8f337a79`, `715MB`), deployed via Portainer (stack `209`), container healthy with RTX 4060 Ti NVENC active
 
 ## C. Repository information
 - Repository location: `/home/mrjay/Desktop/apps/myrepo/tiktokCollectionDownloader`
 - Current branch: `main`
 - Remote: `origin` (`git@github.com:lagraviereScience/tiktokCollectionDownloader.git`)
 - Base commit: `d211a67` (`Initial commit`)
-- Latest local commit: `28e88f1` (`feat: implement Exit TikTok backend, frontend, offline viewer, and Docker deployment`)
-- Latest pushed commit: see `git log origin/main` (pushes work again as of 2026-12-23)
+- Previous local commits: `c4b96c9` (`0.4.0`), `0a3aaf0` (`0.3.1`), `659a095` (`0.3.0`), `11402b3` (`0.2.1`, latest on `origin/main`)
+- Latest pushed commit on `origin/main`: `11402b3` (SSH push currently fails with `Permission denied (publickey)` in this environment; user must push from an SSH-authenticated shell)
 - Git identity: `JL <noneOfYa@business>` (preserved)
-- Working tree: Clean after recording push status
+- Working tree: Clean after committing v0.5.0 changes
 
 ## D. Completed work
 - **Backend (`src/`)**:
@@ -68,16 +68,23 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 | Test area | Status | Details |
 |---|---|---|
 | Backend compilation | Passed | `cargo build --release` in Docker builder stage |
-| Backend unit tests | Passed | 12/12 passed via `cargo test --release` in Docker |
+| Backend unit tests | Passed | 32/32 passed via `cargo test --release` in Docker (`exit-tiktok:0.5.0`) |
 | Frontend build | Passed | `npm run build` in `node:22-alpine` |
 | Encoding tests | Passed | Unit tests + live FFmpeg portrait test (`normal` & `aggressive`) |
 | Download integration | Partial | Live discovery of 14 Collections verified via API & `yt-dlp --flat-playlist`; full multi-video ZIP download job not yet executed end-to-end |
 | Offline app | Partial | Static audit confirmed zero external URLs; interactive browser `file://` walkthrough not yet run |
 | Security checks | Passed | SSRF blocked (`400`), short password rejected (`400`), 6-char simple password accepted (`201`), HTTP-only cookie verified, `cap_drop: ALL`, non-root user `1000:1000` |
-| Docker build | Passed | `exit-tiktok:0.1.0` (`sha256:2f2b9e555bc3c50bb8b8fdceeb3f081eb650c5bdf7f9181e125f08496398c897`, ~713 MB) |
+| Docker build | Passed | `exit-tiktok:0.5.0` (`de3c8f337a79`, `715MB`) |
 | Portainer deployment | Passed | Stack `209` (`exit-tiktok`), container `Up (healthy)`, `/api/health` returns `{"database":true,"service":"exit-tiktok","status":"ok"}` |
 
 ## J. Known bugs and blockers
+- **0.5.0 shipped (2026-12-27)**:
+  - **Landing page (`ArchiveWizard.svelte`)**: explicit `Example: https://www.tiktok.com/@username` helper above input, `type="url"`, `autocomplete="off"`, `novalidate`, non-login field ID/name, and password-manager ignore attributes (`data-lpignore`, `data-1p-ignore`, `data-form-type="other"`). Note: browsers/password managers may still override `autocomplete="off"`.
+  - **Collection selection (`ArchiveWizard.svelte`)**: Favorites warning now renders only after successful discovery when `open_favorite === false && collections.length <= 1`; added a second **Download** button immediately above the Collection list sharing `launchDownload()`; changed `"Ready to archive"` → `"Ready to download"`.
+  - **Miner animation & nuggets (`MinerProgress.svelte`)**: articulated upper arm, forearm, hand, and pickaxe overhead swing with torso lean, impact sparks/rocks/dust puffs, trailing mining cart, and exactly one falling/bouncing gold nugget per completed video (deduped by stable video ID across SSE replays/reconnects/refresh, capped at 14 rendered SVG nuggets with exact numeric badge).
+  - **Background job notice (`JobProgress.svelte`)**: light-green highlighted banner reassuring users they can close the tab/browser safely while the server completes the job.
+  - **Help & Free Software pages (`HelpView.svelte`, `FreeSoftwareView.svelte`, `App.svelte`)**: top-right **Help** nav button and shared footer link **This Was Made Possible With Free Software** on every main-app page, with verified official URLs, verified licenses (including Debian Bookworm FFmpeg 5.1.9 compiled with `--enable-gpl` → **GPLv2+**), FSF links without implied endorsement, and thank-you message. `offline-viewer/` verified zero external URLs.
+  - **TikTok `yt-dlp` error fix (`src/downloads/ytdlp.rs`, `Dockerfile`)**: investigated video `7681775125745700118` (`https://www.tiktok.com/@githubnow/video/7681775125745700118`, audio-only post). `yt-dlp 2026.12.12` + `curl_cffi 0.17.1` are already latest stable; the failure (`Unexpected response from webpage request`) happens transiently under parallel bursts and was misclassified as `Permanent` (0 retries). Now classified as `Transient` with regression test, and `yt-dlp[default,curl-cffi]==2026.12.12` + `curl-cffi==0.17.1` are pinned in `Dockerfile`. Verified live smoke download inside container (`7681775125745700118.mp3`, `412.38 KiB`, temp dir removed).
 - **0.4.0 shipped (2026-12-27)**:
   - Default encoding changed to `preserve_source` (NO compression, prefers non-watermarked ≤ 720p H.264/best source).
   - Parallel Collection discovery (`MAX_CONCURRENT_DISCOVERY=4`), measured **3.11× speedup** (`21.29s` → `6.84s` across 4 collections / 606 videos).
@@ -90,14 +97,14 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 - **8x concurrent NVENC session cap**: Measured inside production container on RTX 4060 Ti (driver `550.163.01`) — 6/8 simultaneous `h264_nvenc` sessions succeeded while 2 returned `OpenEncodeSessionEx failed: incompatible client key (21)`. Handled automatically by seamless CPU `libx264` fallback inside the same global compression slot (`active_gpu + active_cpu <= 8`).
 - **Cancelled jobs kept encoding**: Resolved in `0.2.1`. Updated in `0.3.0` to use per-job `CancellationToken`s with clean unregister (eliminates cancelled `HashSet` leak).
 - **TLS certificate on `tiktok.kouskous.stream`**: Resolved 2026-12-23. The ISP box had stopped forwarding port 80, so ACME HTTP-01 timed out. `myresolver` in Traefik (Portainer stack `7`) now uses TLS-ALPN-01 on port 443. Port 80 is still not forwarded, so plain `http://` URLs do not reach Traefik from the internet.
-- **Git push**: SSH authentication to GitHub works again as of 2026-12-23.
+- **Git push**: `git push origin main` fails in this environment with `git@github.com: Permission denied (publickey)`. Local commits succeed cleanly on `main`; push from an SSH-authenticated shell when convenient.
 - **Full end-to-end video download → encode → ZIP → offline browser playback test** should be executed with a real small Collection to verify every stage together.
 - **TikTok Favorites**: Unavailable unauthenticated when `openFavorite` is false or TikTok omits `itemList`.
 - **Rust/WASM**: Not added to avoid unnecessary build complexity; can be added later if client-side preview calculations need it.
 
 ## K. Deployment status
 - Dockerfile: Exists (`Dockerfile`)
-- Local image: Built (`exit-tiktok:0.4.0`, `sha256:fce5a0e0c11770cad06b945cf99993cc83e7ef4a07c8f`)
+- Local image: Built (`exit-tiktok:0.5.0`, `de3c8f337a79`, `715MB`)
 - Compose file: Exists (`docker-compose.yml`, `pull_policy: never`, no `build:` directive)
 - Portainer stack: Created (`209`, name `exit-tiktok`, endpoint `6`)
 - Traefik: Configured via labels on existing `traefik_public` network (Traefik stack `7` modified 2026-12-23: ACME challenge type only)
@@ -124,8 +131,8 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 - Update `TAKEOVER.MD` after any further milestone.
 
 ## O. Handoff metadata
-- Date: 2026-12-23
-- Reason: Core application implemented, tested, built, deployed, and committed
+- Date: 2026-12-27
+- Reason: v0.5.0 completed, verified (`32/32` tests + live health & `yt-dlp` smoke download), deployed via Portainer stack `209`, and committed locally
 - Credit status: Numerical credit balance not exposed by environment
 - Branch: `main`
-- Working tree: Clean after final commit
+- Working tree: Clean after final commit (unpushed commits ahead of `origin/main` due to missing SSH key in this environment)

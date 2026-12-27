@@ -7,7 +7,8 @@ Self-hosted web application that lets users archive selected public TikTok Colle
 - **Simple accounts** — login + password only (6–255 characters, no complexity rules, Argon2id hashing, HTTP-only session cookies, CSRF origin verification, rate limiting).
 - **Real public Collection discovery** — discovers public Collections via TikTok profile metadata (`__UNIVERSAL_DATA_FOR_REHYDRATION__`) and `/api/user/collection_list/`, then enumerates and downloads videos using `yt-dlp`'s `tiktok:collection` extractor. No headless Chromium or personal TikTok login required.
 - **Encoding profiles & hard per-video size limit** — `As is`, `Normal`, and `Aggressive` modes, plus an optional hard per-video ceiling in decimal MB (`1 MB = 1,000,000 bytes`) enforced via FFprobe + audio-priority two-pass FFmpeg encoding + byte-size verification.
-- **Persistent asynchronous jobs** — SQLite-backed worker queue that continues after closing the browser and recovers automatically after container restarts. Live progress via Server-Sent Events (SSE).
+- **Persistent asynchronous jobs & live miner progress** — SQLite-backed worker queue that continues after closing the browser (with a reassuring background-job banner) and recovers automatically after container restarts. Live progress via Server-Sent Events (SSE) pairs with an animated girl miner mascot and mining cart that gains one gold nugget per completed video.
+- **Built-in Help & Free Software credits** — top-right **Help** guide and footer **This Was Made Possible With Free Software** page with verified official project links and licenses.
 - **Streaming ZIP archives** — per-Collection folders, sanitized unique filenames, `manifest.json`, and HTTP Range-capable downloads (`206 Partial Content`).
 - **Fully offline viewer inside every ZIP** — zero external requests, zero CDN assets, dark & light themes, File System Access API + `webkitdirectory` fallback, searchable/sortable Collection table, and TikTok-style vertical swipe/scroll/keyboard video player.
 
@@ -35,7 +36,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` mounted at
 
 ```bash
 # Build local production image (runs Rust unit tests in builder stage)
-docker build -t exit-tiktok:0.4.0 .
+docker build -t exit-tiktok:0.5.0 .
 
 # Deploy via Portainer using docker-compose.yml (pull_policy: never, no build directive)
 ```

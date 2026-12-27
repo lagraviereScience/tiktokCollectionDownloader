@@ -25,9 +25,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-venv \
     && rm -rf /var/lib/apt/lists/*
 
-# Install yt-dlp with curl_cffi support in an isolated venv
+# Install pinned yt-dlp with curl_cffi support in an isolated venv for reproducible builds
 RUN python3 -m venv /opt/ytdlp && \
-    /opt/ytdlp/bin/pip install --no-cache-dir --upgrade "yt-dlp[default,curl-cffi]" && \
+    /opt/ytdlp/bin/pip install --no-cache-dir "yt-dlp[default,curl-cffi]==2026.12.12" "curl-cffi==0.17.1" && \
     ln -s /opt/ytdlp/bin/yt-dlp /usr/local/bin/yt-dlp
 
 RUN groupadd -r -g 1000 exituser && \
