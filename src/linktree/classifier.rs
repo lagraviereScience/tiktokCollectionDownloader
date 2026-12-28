@@ -261,7 +261,14 @@ const PLATFORM_RULES: &[PlatformRule] = &[
     PlatformRule {
         platform: "amazon",
         category: "commerce_shop",
-        domains: &["amazon.com", "amazon.fr", "amazon.co.uk", "amazon.de", "amazon.es", "amzn.to"],
+        domains: &[
+            "amazon.com",
+            "amazon.fr",
+            "amazon.co.uk",
+            "amazon.de",
+            "amazon.es",
+            "amzn.to",
+        ],
         social_type_hints: &["AMAZON"],
     },
     PlatformRule {
@@ -391,8 +398,16 @@ const PLATFORM_RULES: &[PlatformRule] = &[
         platform: "url_shortener",
         category: "url_shortener",
         domains: &[
-            "bit.ly", "tinyurl.com", "t.co", "goo.gl", "rb.gy",
-            "shorturl.at", "buff.ly", "is.gd", "ow.ly", "cutt.ly",
+            "bit.ly",
+            "tinyurl.com",
+            "t.co",
+            "goo.gl",
+            "rb.gy",
+            "shorturl.at",
+            "buff.ly",
+            "is.gd",
+            "ow.ly",
+            "cutt.ly",
         ],
         social_type_hints: &[],
     },
@@ -417,7 +432,9 @@ pub fn extract_registrable_domain(raw_host: &str) -> String {
         let suffix = format!(".{root}");
         if let Some(sub) = host.strip_suffix(&suffix) {
             let tenant = sub.split('.').next_back().unwrap_or("");
-            if tenant.is_empty() || matches!(tenant, "www" | "m" | "app" | "help" | "support" | "docs") {
+            if tenant.is_empty()
+                || matches!(tenant, "www" | "m" | "app" | "help" | "support" | "docs")
+            {
                 return (*root).to_string();
             }
             return format!("{tenant}.{root}");
@@ -485,9 +502,11 @@ pub fn classify_destination(
 
     // 1. Check domain registry (strongest objective signal)
     for rule in PLATFORM_RULES {
-        if let Some(matched_dom) = rule.domains.iter().find(|d| {
-            host == **d || host.ends_with(&format!(".{}", *d))
-        }) {
+        if let Some(matched_dom) = rule
+            .domains
+            .iter()
+            .find(|d| host == **d || host.ends_with(&format!(".{}", *d)))
+        {
             let type_corroborates = upper_type
                 .as_deref()
                 .map(|t| rule.social_type_hints.contains(&t))
@@ -495,7 +514,10 @@ pub fn classify_destination(
             let (confidence, basis) = if type_corroborates {
                 (
                     PlatformConfidence::Confirmed,
-                    format!("source_type:{}+domain:{matched_dom}", upper_type.unwrap_or_default()),
+                    format!(
+                        "source_type:{}+domain:{matched_dom}",
+                        upper_type.unwrap_or_default()
+                    ),
                 )
             } else {
                 (
@@ -569,55 +591,256 @@ mod tests {
 
     #[test]
     fn extracts_registrable_domains_with_full_psl_and_multitenant_hosts() {
-        assert_eq!(extract_registrable_domain("www.instagram.com"), "instagram.com");
-        assert_eq!(extract_registrable_domain("shop.brand.co.uk."), "brand.co.uk");
+        assert_eq!(
+            extract_registrable_domain("www.instagram.com"),
+            "instagram.com"
+        );
+        assert_eq!(
+            extract_registrable_domain("shop.brand.co.uk."),
+            "brand.co.uk"
+        );
         assert_eq!(extract_registrable_domain("a.b.c.tokyo.jp"), "c.tokyo.jp");
-        assert_eq!(extract_registrable_domain("sub.example.com.br"), "example.com.br");
-        assert_eq!(extract_registrable_domain("sub.alice.github.io"), "alice.github.io");
-        assert_eq!(extract_registrable_domain("mystore.myshopify.com"), "mystore.myshopify.com");
-        assert_eq!(extract_registrable_domain("www.substack.com"), "substack.com");
-        assert_eq!(extract_registrable_domain("alice.substack.com"), "alice.substack.com");
-        assert_eq!(extract_registrable_domain("news.creator.com.au"), "creator.com.au");
-        assert_eq!(extract_registrable_domain("alice.carrd.co"), "alice.carrd.co");
-        assert_eq!(extract_registrable_domain("xn--bcher-kva.example"), "xn--bcher-kva.example");
+        assert_eq!(
+            extract_registrable_domain("sub.example.com.br"),
+            "example.com.br"
+        );
+        assert_eq!(
+            extract_registrable_domain("sub.alice.github.io"),
+            "alice.github.io"
+        );
+        assert_eq!(
+            extract_registrable_domain("mystore.myshopify.com"),
+            "mystore.myshopify.com"
+        );
+        assert_eq!(
+            extract_registrable_domain("www.substack.com"),
+            "substack.com"
+        );
+        assert_eq!(
+            extract_registrable_domain("alice.substack.com"),
+            "alice.substack.com"
+        );
+        assert_eq!(
+            extract_registrable_domain("news.creator.com.au"),
+            "creator.com.au"
+        );
+        assert_eq!(
+            extract_registrable_domain("alice.carrd.co"),
+            "alice.carrd.co"
+        );
+        assert_eq!(
+            extract_registrable_domain("xn--bcher-kva.example"),
+            "xn--bcher-kva.example"
+        );
         assert_eq!(extract_registrable_domain("93.184.216.34"), "93.184.216.34");
-        assert_eq!(generalize_domain_for_pseudonymization("alice.myshopify.com", "shopify"), "[tenant].myshopify.com");
-        assert_eq!(generalize_domain_for_pseudonymization("instagram.com", "instagram"), "instagram.com");
-        assert_eq!(generalize_domain_for_pseudonymization("alice-blog.org", "unknown"), "[custom_domain]");
+        assert_eq!(
+            generalize_domain_for_pseudonymization("alice.myshopify.com", "shopify"),
+            "[tenant].myshopify.com"
+        );
+        assert_eq!(
+            generalize_domain_for_pseudonymization("instagram.com", "instagram"),
+            "instagram.com"
+        );
+        assert_eq!(
+            generalize_domain_for_pseudonymization("alice-blog.org", "unknown"),
+            "[custom_domain]"
+        );
     }
 
     #[test]
     fn ground_truth_platform_classification_accuracy_suite() {
         // Controlled ground-truth corpus measuring accuracy, false positives, and false negatives
-        let cases: &[(&str, Option<&str>, Option<&str>, &str, &str, PlatformConfidence)] = &[
-            ("www.instagram.com", Some("INSTAGRAM"), None, "instagram", "social_network", PlatformConfidence::Confirmed),
-            ("youtu.be", None, None, "youtube", "social_network", PlatformConfidence::HighConfidenceDomain),
-            ("tiktok.com", Some("TIKTOK"), None, "tiktok", "social_network", PlatformConfidence::Confirmed),
-            ("discord.gg", None, None, "discord", "messaging_community", PlatformConfidence::HighConfidenceDomain),
-            ("open.spotify.com", Some("SPOTIFY"), None, "spotify", "music_audio", PlatformConfidence::Confirmed),
-            ("ko-fi.com", None, None, "kofi", "creator_support", PlatformConfidence::HighConfidenceDomain),
-            ("www.patreon.com", None, None, "patreon", "creator_support", PlatformConfidence::HighConfidenceDomain),
-            ("brand.myshopify.com", None, None, "shopify", "commerce_shop", PlatformConfidence::HighConfidenceDomain),
-            ("paypal.me", None, None, "paypal", "payment", PlatformConfidence::HighConfidenceDomain),
-            ("bit.ly", None, None, "url_shortener", "url_shortener", PlatformConfidence::HighConfidenceDomain),
-            ("boxd.it", None, None, "letterboxd", "social_network", PlatformConfidence::HighConfidenceDomain),
-            ("fr.tipeee.com", None, None, "tipeee", "creator_support", PlatformConfidence::HighConfidenceDomain),
-            ("www.ulule.com", None, None, "ulule", "fundraising", PlatformConfidence::HighConfidenceDomain),
-            ("github.com", Some("GITHUB"), None, "github", "code_portfolio", PlatformConfidence::Confirmed),
-            ("t.me", None, None, "telegram", "messaging_community", PlatformConfidence::HighConfidenceDomain),
-            ("wa.me", None, None, "whatsapp", "messaging_community", PlatformConfidence::HighConfidenceDomain),
-            ("x.com", None, None, "x", "social_network", PlatformConfidence::HighConfidenceDomain),
-            ("twitter.com", Some("TWITTER"), None, "x", "social_network", PlatformConfidence::Confirmed),
-            ("shop.example-artist.com", None, None, "online_shop", "commerce_shop", PlatformConfidence::Heuristic),
-            ("alice-portfolio.org", None, Some("My Work"), "unknown", "personal_or_other", PlatformConfidence::Unknown),
-            ("example.org", Some("YOUTUBE"), None, "youtube", "social_network", PlatformConfidence::Heuristic),
-            ("totally-unlisted-site.xyz", None, None, "unknown", "personal_or_other", PlatformConfidence::Unknown),
+        let cases: &[(
+            &str,
+            Option<&str>,
+            Option<&str>,
+            &str,
+            &str,
+            PlatformConfidence,
+        )] = &[
+            (
+                "www.instagram.com",
+                Some("INSTAGRAM"),
+                None,
+                "instagram",
+                "social_network",
+                PlatformConfidence::Confirmed,
+            ),
+            (
+                "youtu.be",
+                None,
+                None,
+                "youtube",
+                "social_network",
+                PlatformConfidence::HighConfidenceDomain,
+            ),
+            (
+                "tiktok.com",
+                Some("TIKTOK"),
+                None,
+                "tiktok",
+                "social_network",
+                PlatformConfidence::Confirmed,
+            ),
+            (
+                "discord.gg",
+                None,
+                None,
+                "discord",
+                "messaging_community",
+                PlatformConfidence::HighConfidenceDomain,
+            ),
+            (
+                "open.spotify.com",
+                Some("SPOTIFY"),
+                None,
+                "spotify",
+                "music_audio",
+                PlatformConfidence::Confirmed,
+            ),
+            (
+                "ko-fi.com",
+                None,
+                None,
+                "kofi",
+                "creator_support",
+                PlatformConfidence::HighConfidenceDomain,
+            ),
+            (
+                "www.patreon.com",
+                None,
+                None,
+                "patreon",
+                "creator_support",
+                PlatformConfidence::HighConfidenceDomain,
+            ),
+            (
+                "brand.myshopify.com",
+                None,
+                None,
+                "shopify",
+                "commerce_shop",
+                PlatformConfidence::HighConfidenceDomain,
+            ),
+            (
+                "paypal.me",
+                None,
+                None,
+                "paypal",
+                "payment",
+                PlatformConfidence::HighConfidenceDomain,
+            ),
+            (
+                "bit.ly",
+                None,
+                None,
+                "url_shortener",
+                "url_shortener",
+                PlatformConfidence::HighConfidenceDomain,
+            ),
+            (
+                "boxd.it",
+                None,
+                None,
+                "letterboxd",
+                "social_network",
+                PlatformConfidence::HighConfidenceDomain,
+            ),
+            (
+                "fr.tipeee.com",
+                None,
+                None,
+                "tipeee",
+                "creator_support",
+                PlatformConfidence::HighConfidenceDomain,
+            ),
+            (
+                "www.ulule.com",
+                None,
+                None,
+                "ulule",
+                "fundraising",
+                PlatformConfidence::HighConfidenceDomain,
+            ),
+            (
+                "github.com",
+                Some("GITHUB"),
+                None,
+                "github",
+                "code_portfolio",
+                PlatformConfidence::Confirmed,
+            ),
+            (
+                "t.me",
+                None,
+                None,
+                "telegram",
+                "messaging_community",
+                PlatformConfidence::HighConfidenceDomain,
+            ),
+            (
+                "wa.me",
+                None,
+                None,
+                "whatsapp",
+                "messaging_community",
+                PlatformConfidence::HighConfidenceDomain,
+            ),
+            (
+                "x.com",
+                None,
+                None,
+                "x",
+                "social_network",
+                PlatformConfidence::HighConfidenceDomain,
+            ),
+            (
+                "twitter.com",
+                Some("TWITTER"),
+                None,
+                "x",
+                "social_network",
+                PlatformConfidence::Confirmed,
+            ),
+            (
+                "shop.example-artist.com",
+                None,
+                None,
+                "online_shop",
+                "commerce_shop",
+                PlatformConfidence::Heuristic,
+            ),
+            (
+                "alice-portfolio.org",
+                None,
+                Some("My Work"),
+                "unknown",
+                "personal_or_other",
+                PlatformConfidence::Unknown,
+            ),
+            (
+                "example.org",
+                Some("YOUTUBE"),
+                None,
+                "youtube",
+                "social_network",
+                PlatformConfidence::Heuristic,
+            ),
+            (
+                "totally-unlisted-site.xyz",
+                None,
+                None,
+                "unknown",
+                "personal_or_other",
+                PlatformConfidence::Unknown,
+            ),
         ];
 
         let mut correct = 0usize;
         for (host, hint, title, exp_plat, exp_cat, exp_conf) in cases {
             let got = classify_destination(host, *hint, *title);
-            if got.platform == *exp_plat && got.category == *exp_cat && got.confidence == *exp_conf {
+            if got.platform == *exp_plat && got.category == *exp_cat && got.confidence == *exp_conf
+            {
                 correct += 1;
             } else {
                 panic!(

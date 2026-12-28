@@ -27,7 +27,10 @@ fn normalize_parent_id(raw: Option<&str>) -> Option<String> {
 /// Deduplicate comments by ID, preserve original ordering, convert timestamps to UTC RFC3339,
 /// and attach replies to their corresponding root comment (preserving `reply_to_comment_id` and
 /// `reply_to_username` for nested thread clarity without risking infinite nesting or lost replies).
-pub fn normalize_comment_tree(raw_roots: Vec<RawComment>, raw_replies: Vec<RawComment>) -> NormalizedTree {
+pub fn normalize_comment_tree(
+    raw_roots: Vec<RawComment>,
+    raw_replies: Vec<RawComment>,
+) -> NormalizedTree {
     let mut seen_ids = HashSet::new();
     let mut roots = Vec::new();
     let mut root_index_by_id: HashMap<String, usize> = HashMap::new();
@@ -72,7 +75,9 @@ pub fn normalize_comment_tree(raw_roots: Vec<RawComment>, raw_replies: Vec<RawCo
     for rep in &ordered_replies {
         if let Some(ref uname) = rep.author_username {
             if !uname.is_empty() && !rep.id.is_empty() {
-                username_by_id.entry(rep.id.clone()).or_insert_with(|| uname.clone());
+                username_by_id
+                    .entry(rep.id.clone())
+                    .or_insert_with(|| uname.clone());
             }
         }
     }
@@ -132,7 +137,14 @@ pub fn normalize_comment_tree(raw_roots: Vec<RawComment>, raw_replies: Vec<RawCo
 mod tests {
     use super::*;
 
-    fn mk(id: &str, parent: Option<&str>, r2r: Option<&str>, user: &str, text: &str, idx: usize) -> RawComment {
+    fn mk(
+        id: &str,
+        parent: Option<&str>,
+        r2r: Option<&str>,
+        user: &str,
+        text: &str,
+        idx: usize,
+    ) -> RawComment {
         RawComment {
             id: id.to_string(),
             video_id: "v1".to_string(),
@@ -161,7 +173,14 @@ mod tests {
             mk("r1", Some("c1"), None, "carol", "First reply", 0),
             mk("r2", Some("c1"), Some("r1"), "dave", "Replying to Carol", 1),
             mk("r1", Some("c1"), None, "carol", "Dup reply", 2),
-            mk("orphan", Some("media-root"), None, "eve", "Survived reply", 3),
+            mk(
+                "orphan",
+                Some("media-root"),
+                None,
+                "eve",
+                "Survived reply",
+                3,
+            ),
         ];
 
         let tree = normalize_comment_tree(roots, replies);
@@ -170,8 +189,14 @@ mod tests {
         assert!(tree.roots[0].pinned);
         assert_eq!(tree.roots[0].children.len(), 2);
         assert_eq!(tree.roots[0].children[0].id, "r1");
-        assert_eq!(tree.roots[0].children[1].reply_to_comment_id.as_deref(), Some("r1"));
-        assert_eq!(tree.roots[0].children[1].reply_to_username.as_deref(), Some("carol"));
+        assert_eq!(
+            tree.roots[0].children[1].reply_to_comment_id.as_deref(),
+            Some("r1")
+        );
+        assert_eq!(
+            tree.roots[0].children[1].reply_to_username.as_deref(),
+            Some("carol")
+        );
         assert_eq!(tree.roots[2].id, "orphan");
     }
 }

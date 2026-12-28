@@ -220,7 +220,8 @@ pub fn make_stable_link_key(source_section: &str, normalized_url: &str) -> Strin
 /// Globally unique snapshot observation identifier (nonce prevents PK collision on identical timestamps/cache hits).
 pub fn make_snapshot_id(author_key: &str, original_url: &str, extracted_at: &str) -> String {
     let nonce = uuid::Uuid::new_v4();
-    let digest = sha256_hex(format!("{author_key}|{original_url}|{extracted_at}|{nonce}").as_bytes());
+    let digest =
+        sha256_hex(format!("{author_key}|{original_url}|{extracted_at}|{nonce}").as_bytes());
     format!("lts_{}", &digest[..20])
 }
 
@@ -282,7 +283,8 @@ pub fn pseudonymize_snapshot(snap: &LinktreeProfileSnapshot) -> serde_json::Valu
         .links
         .iter()
         .map(|l| {
-            let safe_dom = generalize_domain_for_pseudonymization(&l.registrable_domain, &l.platform);
+            let safe_dom =
+                generalize_domain_for_pseudonymization(&l.registrable_domain, &l.platform);
             serde_json::json!({
                 "id": l.id,
                 "stable_link_key": l.stable_link_key,

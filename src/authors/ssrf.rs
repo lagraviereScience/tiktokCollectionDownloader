@@ -143,7 +143,8 @@ impl Resolve for SafeDnsResolver {
                     return Err(Box::new(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
                         "Blocked non-public IP address",
-                    )) as Box<dyn std::error::Error + Send + Sync>);
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
                 }
                 let addrs: Addrs = Box::new(std::iter::once(SocketAddr::new(ip, 0)));
                 return Ok(addrs);
@@ -162,7 +163,8 @@ impl Resolve for SafeDnsResolver {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     "Blocked internal hostname",
-                )) as Box<dyn std::error::Error + Send + Sync>);
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
             }
 
             let lookup = tokio::time::timeout(
@@ -192,7 +194,8 @@ impl Resolve for SafeDnsResolver {
                     return Err(Box::new(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
                         "Blocked non-public destination",
-                    )) as Box<dyn std::error::Error + Send + Sync>);
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
                 }
                 validated.push(addr);
             }
@@ -200,7 +203,8 @@ impl Resolve for SafeDnsResolver {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::NotFound,
                     "DNS lookup returned no addresses",
-                )) as Box<dyn std::error::Error + Send + Sync>);
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
             }
             let addrs: Addrs = Box::new(validated.into_iter());
             Ok(addrs)
@@ -381,7 +385,15 @@ pub async fn fetch_text_safe_with_policy<F>(
 where
     F: Fn(&str) -> bool,
 {
-    let res = fetch_conditional_safe_with_policy(client, initial_url, max_bytes, None, None, allowed_host).await?;
+    let res = fetch_conditional_safe_with_policy(
+        client,
+        initial_url,
+        max_bytes,
+        None,
+        None,
+        allowed_host,
+    )
+    .await?;
     Ok((res.status, res.final_url, res.body))
 }
 
@@ -416,14 +428,10 @@ async fn read_body_capped(mut resp: Response, max_bytes: usize) -> Result<String
         }
     }
     let mut buf = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| {
-            tracing::warn!(error = %e, "error reading external response body");
-            "Error reading response body".to_string()
-        })?
-    {
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
+        tracing::warn!(error = %e, "error reading external response body");
+        "Error reading response body".to_string()
+    })? {
         if buf.len().saturating_add(chunk.len()) > max_bytes {
             return Err("Response exceeded maximum allowed size".to_string());
         }
@@ -492,7 +500,10 @@ mod tests {
             "http://metadata.google.internal/",
         ];
         for url in blocked {
-            assert!(validate_external_url(url).is_err(), "expected blocked: {url}");
+            assert!(
+                validate_external_url(url).is_err(),
+                "expected blocked: {url}"
+            );
         }
         assert!(validate_external_url("https://linktr.ee/tiktok").is_ok());
         assert!(validate_external_url("https://linktr.ee./tiktok").is_ok());

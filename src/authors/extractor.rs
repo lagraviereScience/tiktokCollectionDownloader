@@ -62,7 +62,13 @@ pub fn parse_tiktok_author_html(html: &str) -> Result<ParsedTikTokProfile, Profi
         let root: Value = match serde_json::from_str(json_text) {
             Ok(v) => v,
             Err(e) => {
-                last_err = format!("Invalid profile metadata JSON ({})", e.classify().eq(&serde_json::error::Category::Syntax).then_some("syntax").unwrap_or("parse"));
+                last_err = format!(
+                    "Invalid profile metadata JSON ({})",
+                    e.classify()
+                        .eq(&serde_json::error::Category::Syntax)
+                        .then_some("syntax")
+                        .unwrap_or("parse")
+                );
                 continue;
             }
         };
@@ -124,14 +130,16 @@ pub fn parse_tiktok_author_html(html: &str) -> Result<ParsedTikTokProfile, Profi
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        let bio_link = user.get("bioLink").and_then(|v| {
-            v.get("link")
-                .and_then(|l| l.as_str())
-                .or_else(|| v.as_str())
-        })
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
+        let bio_link = user
+            .get("bioLink")
+            .and_then(|v| {
+                v.get("link")
+                    .and_then(|l| l.as_str())
+                    .or_else(|| v.as_str())
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
         let verified = user.get("verified").and_then(|v| v.as_bool());
         let is_private = user
             .get("privateAccount")
@@ -193,7 +201,9 @@ pub async fn fetch_author_profile_snapshot(
             links: Vec::new(),
             status: AuthorExtractionStatus::Unavailable,
             source: "video_metadata".to_string(),
-            error: Some("Author username was unavailable or invalid in video metadata.".to_string()),
+            error: Some(
+                "Author username was unavailable or invalid in video metadata.".to_string(),
+            ),
             archived_at: None,
             profile_last_checked_at: now,
         };
@@ -409,13 +419,9 @@ async fn fetch_with_single_retry(
     client: &Client,
     url: &str,
 ) -> Result<(u16, String, String), String> {
-    let first = fetch_text_safe_with_policy(
-        client,
-        url,
-        MAX_PROFILE_HTML_BYTES,
-        Some(is_tiktok_host),
-    )
-    .await;
+    let first =
+        fetch_text_safe_with_policy(client, url, MAX_PROFILE_HTML_BYTES, Some(is_tiktok_host))
+            .await;
     let should_retry = match &first {
         Ok((code, _, _)) => *code == 429 || *code >= 500,
         Err(e) => e.contains("timed out"),
@@ -453,7 +459,10 @@ mod tests {
         assert_eq!(p.tiktok_user_id.as_deref(), Some("6906848873604891649"));
         assert_eq!(p.username.as_deref(), Some("itsjustcinema"));
         assert_eq!(p.display_name.as_deref(), Some("It’s Just Cinema"));
-        assert_eq!(p.bio.as_deref(), Some("Line 1 🎬\nLine 2 https://example.org"));
+        assert_eq!(
+            p.bio.as_deref(),
+            Some("Line 1 🎬\nLine 2 https://example.org")
+        );
         assert_eq!(p.bio_link.as_deref(), Some("https://boxd.it/xkLN"));
         assert_eq!(p.verified, Some(true));
         assert!(!p.is_private);

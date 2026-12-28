@@ -26,8 +26,10 @@ const MAX_NESTED_DEPTH: usize = 3;
 fn next_data_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r#"(?is)<script\b[^>]*\bid=(?:"__NEXT_DATA__"|'__NEXT_DATA__')[^>]*>(.*?)</script>"#)
-            .expect("valid __NEXT_DATA__ regex")
+        Regex::new(
+            r#"(?is)<script\b[^>]*\bid=(?:"__NEXT_DATA__"|'__NEXT_DATA__')[^>]*>(.*?)</script>"#,
+        )
+        .expect("valid __NEXT_DATA__ regex")
     })
 }
 
@@ -67,9 +69,7 @@ fn attr_re() -> &'static Regex {
 
 fn anchor_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r#"(?is)<a\b([^>]*)>(.*?)</a>"#).expect("valid anchor regex")
-    })
+    RE.get_or_init(|| Regex::new(r#"(?is)<a\b([^>]*)>(.*?)</a>"#).expect("valid anchor regex"))
 }
 
 fn html_tag_re() -> &'static Regex {
@@ -244,7 +244,10 @@ pub fn parse_linktree_document(
                 link_source_method = Some("next_data");
             }
         } else {
-            warnings.push("Embedded __NEXT_DATA__ JSON lacked recognized Linktree profile fields.".to_string());
+            warnings.push(
+                "Embedded __NEXT_DATA__ JSON lacked recognized Linktree profile fields."
+                    .to_string(),
+            );
         }
     } else if body.trim_start().starts_with('{') {
         // Strategy 2: Raw JSON import (must contain recognized Linktree keys!)
@@ -264,7 +267,9 @@ pub fn parse_linktree_document(
                         link_source_method = Some("next_data");
                     }
                 } else {
-                    warnings.push("JSON object did not match recognized Linktree profile schema.".to_string());
+                    warnings.push(
+                        "JSON object did not match recognized Linktree profile schema.".to_string(),
+                    );
                 }
             }
             Err(_) => {
@@ -282,7 +287,13 @@ pub fn parse_linktree_document(
         strategies_attempted.push("hydration_json".to_string());
         if let Some(root) = extract_hydration_json(body) {
             if looks_like_linktree_json(&root) {
-                parse_next_data_into(&root, &mut snap, &mut candidates, &mut notes, &mut truncated);
+                parse_next_data_into(
+                    &root,
+                    &mut snap,
+                    &mut candidates,
+                    &mut notes,
+                    &mut truncated,
+                );
                 metadata_method = Some("hydration_json");
                 if !candidates.is_empty() {
                     link_source_method = Some("hydration_json");
@@ -332,7 +343,11 @@ pub fn parse_linktree_document(
     let mut social_count = 0usize;
     let mut dup_count = 0usize;
 
-    for (ordinal, c) in candidates.into_iter().take(MAX_LINKS_PER_PROFILE).enumerate() {
+    for (ordinal, c) in candidates
+        .into_iter()
+        .take(MAX_LINKS_PER_PROFILE)
+        .enumerate()
+    {
         let Ok((normalized_url, orig_host, registrable_domain)) = normalize_link_url(&c.url) else {
             warnings.push("Skipped malformed or unsupported link URL.".to_string());
             continue;
@@ -423,7 +438,8 @@ pub fn parse_linktree_document(
     } else if body.trim().is_empty() {
         LinktreeExtractionStatus::ParseFailure
     } else {
-        warnings.push("No recognized Linktree structured data or outbound links found.".to_string());
+        warnings
+            .push("No recognized Linktree structured data or outbound links found.".to_string());
         LinktreeExtractionStatus::UnsupportedStructure
     };
 
@@ -464,7 +480,10 @@ pub fn parse_linktree_document(
 }
 
 fn looks_like_linktree_json(root: &Value) -> bool {
-    let pp = root.get("props").and_then(|v| v.get("pageProps")).unwrap_or(root);
+    let pp = root
+        .get("props")
+        .and_then(|v| v.get("pageProps"))
+        .unwrap_or(root);
     if !pp.is_object() {
         return false;
     }
@@ -483,11 +502,21 @@ fn looks_like_linktree_json(root: &Value) -> bool {
 fn compute_completeness(snap: &LinktreeProfileSnapshot, link_count: usize) -> f64 {
     let mut score: f64 = 0.0;
     let total: f64 = 5.0;
-    if snap.display_name.is_some() { score += 1.0; }
-    if snap.username.is_some() { score += 1.0; }
-    if snap.bio_description.is_some() { score += 1.0; }
-    if snap.canonical_url.is_some() { score += 1.0; }
-    if link_count > 0 { score += 1.0; }
+    if snap.display_name.is_some() {
+        score += 1.0;
+    }
+    if snap.username.is_some() {
+        score += 1.0;
+    }
+    if snap.bio_description.is_some() {
+        score += 1.0;
+    }
+    if snap.canonical_url.is_some() {
+        score += 1.0;
+    }
+    if link_count > 0 {
+        score += 1.0;
+    }
     (score / total * 100.0).round() / 100.0
 }
 
@@ -602,12 +631,16 @@ fn parse_next_data_into(
         .and_then(|v| v.as_bool())
         .or_else(|| acct.and_then(|a| a.get("isSensitive").and_then(|v| v.as_bool())))
         .or(snap.has_sensitive_content);
-    snap.country = acct.and_then(|a| opt_str_capped(a.get("country"), 32)).or(snap.country.take());
+    snap.country = acct
+        .and_then(|a| opt_str_capped(a.get("country"), 32))
+        .or(snap.country.take());
     snap.locale = opt_str_capped(pp.get("locale"), 32).or(snap.locale.take());
     snap.vertical = opt_str_capped(pp.get("seoPrimaryVertical"), MAX_META_CHARS)
         .or_else(|| acct.and_then(|a| opt_str_capped(a.get("seoPrimaryVertical"), MAX_META_CHARS)))
         .or(snap.vertical.take());
-    snap.tier = acct.and_then(|a| opt_str_capped(a.get("tier"), 64)).or(snap.tier.take());
+    snap.tier = acct
+        .and_then(|a| opt_str_capped(a.get("tier"), 64))
+        .or(snap.tier.take());
     snap.linktree_created_at = acct
         .and_then(|a| opt_str_or_ts(a.get("createdAt")))
         .or(snap.linktree_created_at.take());
@@ -655,11 +688,34 @@ fn parse_next_data_into(
                 active_header = opt_str_capped(item.get("title"), MAX_TITLE_CHARS)
                     .map(|s| decode_html_entities(&s));
                 // Still inspect nested children if a GROUP embeds its child links directly
-                traverse_nested_links(item, "links", active_header.clone(), &header_by_id, out, truncated, 0);
+                traverse_nested_links(
+                    item,
+                    "links",
+                    active_header.clone(),
+                    &header_by_id,
+                    out,
+                    truncated,
+                    0,
+                );
                 continue;
             }
-            push_next_link(item, "links", active_header.clone(), &header_by_id, out, truncated);
-            traverse_nested_links(item, "links", active_header.clone(), &header_by_id, out, truncated, 0);
+            push_next_link(
+                item,
+                "links",
+                active_header.clone(),
+                &header_by_id,
+                out,
+                truncated,
+            );
+            traverse_nested_links(
+                item,
+                "links",
+                active_header.clone(),
+                &header_by_id,
+                out,
+                truncated,
+                0,
+            );
         }
     }
 
@@ -721,7 +777,9 @@ fn parse_next_data_into(
         .get("leapLink")
         .or_else(|| acct.and_then(|a| a.get("leapLink")));
     if let Some(leap) = leap_opt {
-        if out.len() < MAX_LINKS_PER_PROFILE && opt_str_capped(leap.get("url"), MAX_URL_CHARS).is_some() {
+        if out.len() < MAX_LINKS_PER_PROFILE
+            && opt_str_capped(leap.get("url"), MAX_URL_CHARS).is_some()
+        {
             notes.push("Linktree has an active Leap Link configured.".to_string());
             push_next_link(leap, "leap_link", None, &header_by_id, out, truncated);
         }
@@ -747,7 +805,14 @@ fn traverse_nested_links(
                     *truncated = true;
                     return;
                 }
-                push_next_link(child, section, active_header.clone(), header_by_id, out, truncated);
+                push_next_link(
+                    child,
+                    section,
+                    active_header.clone(),
+                    header_by_id,
+                    out,
+                    truncated,
+                );
                 traverse_nested_links(
                     child,
                     section,
@@ -779,21 +844,30 @@ fn push_next_link(
     };
     let parent_id = item.get("parent").and_then(|p| {
         p.get("id")
-            .and_then(|v| v.as_str().map(|s| cap_chars(s, 64)).or_else(|| v.as_i64().map(|n| n.to_string())))
+            .and_then(|v| {
+                v.as_str()
+                    .map(|s| cap_chars(s, 64))
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            })
             .or_else(|| p.as_str().map(|s| cap_chars(s, 64)))
     });
     let group_header = parent_id
         .and_then(|pid| header_by_id.get(&pid).cloned())
         .or(active_header);
 
-    let title = opt_str_capped(item.get("title"), MAX_TITLE_CHARS)
-        .map(|s| decode_html_entities(&s));
+    let title =
+        opt_str_capped(item.get("title"), MAX_TITLE_CHARS).map(|s| decode_html_entities(&s));
     let description = opt_str_capped(item.get("description"), MAX_DESC_CHARS)
-        .or_else(|| item.get("metaData").and_then(|m| opt_str_capped(m.get("description"), MAX_DESC_CHARS)))
+        .or_else(|| {
+            item.get("metaData")
+                .and_then(|m| opt_str_capped(m.get("description"), MAX_DESC_CHARS))
+        })
         .map(|s| decode_html_entities(&s));
     let link_type = opt_str_capped(item.get("type"), 64);
-    let thumbnail_url = opt_str_capped(item.get("thumbnail"), MAX_URL_CHARS)
-        .or_else(|| item.get("modifiers").and_then(|m| opt_str_capped(m.get("thumbnailUrl"), MAX_URL_CHARS)));
+    let thumbnail_url = opt_str_capped(item.get("thumbnail"), MAX_URL_CHARS).or_else(|| {
+        item.get("modifiers")
+            .and_then(|m| opt_str_capped(m.get("thumbnailUrl"), MAX_URL_CHARS))
+    });
     let is_active = item
         .get("active")
         .and_then(|v| v.as_bool())
@@ -955,13 +1029,19 @@ fn fill_meta_fallbacks(html: &str, snap: &mut LinktreeProfileSnapshot) {
         }
         if key == "og:title" && snap.display_name.is_none() {
             snap.display_name = Some(cap_chars(&val, MAX_TITLE_CHARS));
-        } else if (key == "og:description" || key == "description") && snap.bio_description.is_none() {
+        } else if (key == "og:description" || key == "description")
+            && snap.bio_description.is_none()
+        {
             snap.bio_description = Some(cap_chars(&val, MAX_DESC_CHARS));
         }
     }
 }
 
-fn extract_semantic_html_links(html: &str, page_url: &str, truncated: &mut bool) -> Vec<RawLinkCandidate> {
+fn extract_semantic_html_links(
+    html: &str,
+    page_url: &str,
+    truncated: &mut bool,
+) -> Vec<RawLinkCandidate> {
     let stripped_doc = strip_non_content_re().replace_all(html, " ");
     let page_host = Url::parse(page_url)
         .ok()
@@ -984,7 +1064,8 @@ fn extract_semantic_html_links(html: &str, page_url: &str, truncated: &mut bool)
         };
         let host = normalize_host(parsed.host_str().unwrap_or(""));
         let bare = host.trim_start_matches("www.");
-        if !page_host.is_empty() && (bare == page_host || bare.ends_with(&format!(".{page_host}"))) {
+        if !page_host.is_empty() && (bare == page_host || bare.ends_with(&format!(".{page_host}")))
+        {
             continue;
         }
         if out.len() >= MAX_LINKS_PER_PROFILE {
@@ -995,7 +1076,10 @@ fn extract_semantic_html_links(html: &str, page_url: &str, truncated: &mut bool)
         let stripped = html_tag_re().replace_all(inner, " ");
         let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
         let title = if !collapsed.is_empty() {
-            Some(cap_chars(&decode_html_entities(&collapsed), MAX_TITLE_CHARS))
+            Some(cap_chars(
+                &decode_html_entities(&collapsed),
+                MAX_TITLE_CHARS,
+            ))
         } else {
             attrs
                 .get("aria-label")
@@ -1015,7 +1099,10 @@ fn extract_semantic_html_links(html: &str, page_url: &str, truncated: &mut bool)
 fn extract_canonical_url(html: &str) -> Option<String> {
     for m in canonical_tag_re().find_iter(html) {
         let attrs = parse_attrs(m.as_str());
-        let rel = attrs.get("rel").map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+        let rel = attrs
+            .get("rel")
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
         if rel != "canonical" {
             continue;
         }
@@ -1044,7 +1131,15 @@ fn extract_username_from_url(raw_url: &str) -> Option<String> {
     let low = clean.to_ascii_lowercase();
     if matches!(
         low.as_str(),
-        "" | "s" | "discover" | "admin" | "help" | "privacy" | "terms" | "login" | "register" | "marketplace"
+        "" | "s"
+            | "discover"
+            | "admin"
+            | "help"
+            | "privacy"
+            | "terms"
+            | "login"
+            | "register"
+            | "marketplace"
     ) {
         return None;
     }
@@ -1102,21 +1197,47 @@ mod tests {
           </body>
         </html>"#;
 
-        let out = parse_linktree_document("author-001", "id:123", "https://linktr.ee/alice", html, Some(200), Some("\"abc\"".into()), None, Some("manual_import"));
+        let out = parse_linktree_document(
+            "author-001",
+            "id:123",
+            "https://linktr.ee/alice",
+            html,
+            Some(200),
+            Some("\"abc\"".into()),
+            None,
+            Some("manual_import"),
+        );
         let s = out.snapshot;
-        assert_eq!(s.status, LinktreeExtractionStatus::Complete, "leapLink note must not downgrade Complete");
-        assert_eq!(s.extraction_method, "next_data", "ingest_source must not overwrite extraction_method");
+        assert_eq!(
+            s.status,
+            LinktreeExtractionStatus::Complete,
+            "leapLink note must not downgrade Complete"
+        );
+        assert_eq!(
+            s.extraction_method, "next_data",
+            "ingest_source must not overwrite extraction_method"
+        );
         assert_eq!(s.ingest_source, "manual_import");
         assert_eq!(s.canonical_url.as_deref(), Some("https://linktr.ee/alice"));
-        assert!(!s.source_fragment_json.as_deref().unwrap_or("").contains("linktr.ee/alice"));
+        assert!(!s
+            .source_fragment_json
+            .as_deref()
+            .unwrap_or("")
+            .contains("linktr.ee/alice"));
         assert_eq!(s.display_name.as_deref(), Some("Alice ’s Links 🎬"));
         assert_eq!(s.social_link_count, 2);
         assert_eq!(s.link_count, 5);
         assert_eq!(s.duplicate_link_count, 1);
         assert_eq!(s.unique_destination_count, 4);
         assert!(s.notes.iter().any(|n| n.contains("Leap Link")));
-        assert!(s.links.iter().any(|l| l.is_duplicate && l.duplicate_of_id.is_some()));
-        assert!(s.links.iter().any(|l| l.group_header.as_deref() == Some("Support")));
+        assert!(s
+            .links
+            .iter()
+            .any(|l| l.is_duplicate && l.duplicate_of_id.is_some()));
+        assert!(s
+            .links
+            .iter()
+            .any(|l| l.group_header.as_deref() == Some("Support")));
         assert!(s.links.iter().any(|l| l.normalized_url.contains("?ref=lt")));
     }
 
@@ -1127,7 +1248,16 @@ mod tests {
           <script>var x = '<a href="https://evil.example/from-script">bad</a>';</script>
           <a href="https://youtube.com/@alice">Watch</a>
         </body></html>"#;
-        let out = parse_linktree_document("a1", "id:1", "https://linktr.ee/alice", html, Some(200), None, None, None);
+        let out = parse_linktree_document(
+            "a1",
+            "id:1",
+            "https://linktr.ee/alice",
+            html,
+            Some(200),
+            None,
+            None,
+            None,
+        );
         assert_eq!(out.snapshot.status, LinktreeExtractionStatus::Partial);
         assert_eq!(out.snapshot.extraction_method, "semantic_html");
         assert_eq!(out.snapshot.display_name.as_deref(), Some("It's Alice"));
@@ -1138,16 +1268,54 @@ mod tests {
     #[test]
     fn rejects_arbitrary_json_and_detects_password_protection_and_truncation() {
         let junk = r#"{"error":"blocked"}"#;
-        let out_junk = parse_linktree_document("a", "id:1", "https://linktr.ee/x", junk, Some(200), None, None, None);
-        assert_eq!(out_junk.snapshot.status, LinktreeExtractionStatus::UnsupportedStructure);
+        let out_junk = parse_linktree_document(
+            "a",
+            "id:1",
+            "https://linktr.ee/x",
+            junk,
+            Some(200),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            out_junk.snapshot.status,
+            LinktreeExtractionStatus::UnsupportedStructure
+        );
 
         let pw = r#"{"props":{"pageProps":{"hasPagePassword":true,"links":[{"url":"https://youtube.com/@teaser"}]}}}"#;
-        let out_pw = parse_linktree_document("a", "id:1", "https://linktr.ee/pw", pw, Some(200), None, None, None);
-        assert_eq!(out_pw.snapshot.status, LinktreeExtractionStatus::AccessDenied);
+        let out_pw = parse_linktree_document(
+            "a",
+            "id:1",
+            "https://linktr.ee/pw",
+            pw,
+            Some(200),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            out_pw.snapshot.status,
+            LinktreeExtractionStatus::AccessDenied
+        );
 
-        let big_items: Vec<String> = (0..250).map(|i| format!(r#"{{"url":"https://example.org/{i}"}}"#)).collect();
-        let big = format!(r#"{{"props":{{"pageProps":{{"links":[{}]}}}}}}"#, big_items.join(","));
-        let out_big = parse_linktree_document("a", "id:1", "https://linktr.ee/big", &big, Some(200), None, None, None);
+        let big_items: Vec<String> = (0..250)
+            .map(|i| format!(r#"{{"url":"https://example.org/{i}"}}"#))
+            .collect();
+        let big = format!(
+            r#"{{"props":{{"pageProps":{{"links":[{}]}}}}}}"#,
+            big_items.join(",")
+        );
+        let out_big = parse_linktree_document(
+            "a",
+            "id:1",
+            "https://linktr.ee/big",
+            &big,
+            Some(200),
+            None,
+            None,
+            None,
+        );
         assert!(out_big.snapshot.truncated);
         assert_eq!(out_big.snapshot.link_count, 200);
         assert_eq!(out_big.snapshot.status, LinktreeExtractionStatus::Partial);
@@ -1158,20 +1326,54 @@ mod tests {
         let ld = r#"<html><head><script type="application/ld+json">
           {"@graph":[{"@type":"ProfilePage","mainEntity":{"name":"Bob","sameAs":["https://youtube.com/@bob"]}}]}
         </script></head></html>"#;
-        let out = parse_linktree_document("author-002", "id:456", "https://linktr.ee/bob", ld, Some(200), None, None, None);
+        let out = parse_linktree_document(
+            "author-002",
+            "id:456",
+            "https://linktr.ee/bob",
+            ld,
+            Some(200),
+            None,
+            None,
+            None,
+        );
         assert_eq!(out.snapshot.extraction_method, "json_ld");
         assert_eq!(out.snapshot.link_count, 1);
         assert_eq!(out.snapshot.links[0].platform, "youtube");
 
         let empty_next = r#"<html><body><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"username":"empty","links":[]}}}</script></body></html>"#;
-        let out2 = parse_linktree_document("author-003", "id:789", "https://linktr.ee/empty", empty_next, Some(200), None, None, None);
+        let out2 = parse_linktree_document(
+            "author-003",
+            "id:789",
+            "https://linktr.ee/empty",
+            empty_next,
+            Some(200),
+            None,
+            None,
+            None,
+        );
         assert_eq!(out2.snapshot.status, LinktreeExtractionStatus::NoLinksFound);
         assert_eq!(out2.snapshot.link_count, 0);
 
         let bad_next = r#"<html><body><script id="__NEXT_DATA__" type="application/json">{broken</script></body></html>"#;
-        let out3 = parse_linktree_document("author-004", "id:000", "https://linktr.ee/broken", bad_next, Some(200), None, None, None);
-        assert_eq!(out3.snapshot.status, LinktreeExtractionStatus::UnsupportedStructure);
-        assert!(out3.snapshot.warnings.iter().any(|w| w.contains("Malformed __NEXT_DATA__")));
+        let out3 = parse_linktree_document(
+            "author-004",
+            "id:000",
+            "https://linktr.ee/broken",
+            bad_next,
+            Some(200),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            out3.snapshot.status,
+            LinktreeExtractionStatus::UnsupportedStructure
+        );
+        assert!(out3
+            .snapshot
+            .warnings
+            .iter()
+            .any(|w| w.contains("Malformed __NEXT_DATA__")));
     }
 
     #[test]
@@ -1180,7 +1382,16 @@ mod tests {
             {"url":"https://instagram.com/alice","position":0},
             {"url":"https://instagram.com/alice","position":0}
         ]}}}"#;
-        let out = parse_linktree_document("a1", "id:1", "https://linktr.ee/alice", raw, Some(200), None, None, None);
+        let out = parse_linktree_document(
+            "a1",
+            "id:1",
+            "https://linktr.ee/alice",
+            raw,
+            Some(200),
+            None,
+            None,
+            None,
+        );
         assert_eq!(out.snapshot.links.len(), 2);
         assert_ne!(out.snapshot.links[0].id, out.snapshot.links[1].id);
         assert!(out.snapshot.links[1].is_duplicate);
@@ -1188,6 +1399,9 @@ mod tests {
             out.snapshot.links[1].duplicate_of_id.as_deref(),
             Some(out.snapshot.links[0].id.as_str())
         );
-        assert_eq!(out.snapshot.links[0].stable_link_key, out.snapshot.links[1].stable_link_key);
+        assert_eq!(
+            out.snapshot.links[0].stable_link_key,
+            out.snapshot.links[1].stable_link_key
+        );
     }
 }

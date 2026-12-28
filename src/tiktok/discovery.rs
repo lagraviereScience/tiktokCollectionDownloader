@@ -49,10 +49,10 @@ pub fn validate_profile_url(input: &str) -> Result<NormalizedProfile, AppError> 
     }
 
     // Allow users to enter "@username" directly as a convenience
-    let candidate = if trimmed.starts_with('@') && !trimmed.contains('/') && !trimmed.contains(':') {
-        format!("https://www.tiktok.com/{trimmed}")
-    } else if !trimmed.contains("://") && trimmed.to_ascii_lowercase().starts_with("tiktok.com/@")
+    let candidate = if trimmed.starts_with('@') && !trimmed.contains('/') && !trimmed.contains(':')
     {
+        format!("https://www.tiktok.com/{trimmed}")
+    } else if !trimmed.contains("://") && trimmed.to_ascii_lowercase().starts_with("tiktok.com/@") {
         format!("https://www.{trimmed}")
     } else if !trimmed.contains("://")
         && trimmed.to_ascii_lowercase().starts_with("www.tiktok.com/@")
@@ -78,7 +78,10 @@ pub fn validate_profile_url(input: &str) -> Result<NormalizedProfile, AppError> 
     }
 
     let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-    if !matches!(host.as_str(), "tiktok.com" | "www.tiktok.com" | "m.tiktok.com") {
+    if !matches!(
+        host.as_str(),
+        "tiktok.com" | "www.tiktok.com" | "m.tiktok.com"
+    ) {
         return Err(AppError::BadRequest(
             "Only tiktok.com profile URLs are supported".to_string(),
         ));
@@ -153,7 +156,10 @@ pub fn validate_video_url(url: &str) -> Result<(), AppError> {
         return Err(AppError::BadRequest("Invalid video URL scheme".to_string()));
     }
     let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-    if !matches!(host.as_str(), "www.tiktok.com" | "tiktok.com" | "m.tiktok.com") {
+    if !matches!(
+        host.as_str(),
+        "www.tiktok.com" | "tiktok.com" | "m.tiktok.com"
+    ) {
         return Err(AppError::BadRequest("Unexpected video host".to_string()));
     }
     Ok(())
@@ -173,7 +179,10 @@ pub async fn discover_profile_collections(
     let resp = client
         .get(&normalized.canonical_url)
         .header(USER_AGENT, DESKTOP_UA)
-        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header(
+            "Accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        )
         .header("Accept-Language", "en-US,en;q=0.9")
         .send()
         .await
@@ -253,7 +262,9 @@ pub async fn discover_profile_collections(
         let body: Value = match api_resp.json().await {
             Ok(v) => v,
             Err(e) => {
-                warnings.push(format!("Unexpected Collection list response from TikTok: {e}"));
+                warnings.push(format!(
+                    "Unexpected Collection list response from TikTok: {e}"
+                ));
                 break;
             }
         };
@@ -309,7 +320,11 @@ pub async fn discover_profile_collections(
             .unwrap_or(false);
         let next_cursor = body
             .get("cursor")
-            .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_i64().map(|n| n.to_string())))
+            .and_then(|v| {
+                v.as_str()
+                    .map(|s| s.to_string())
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            })
             .unwrap_or_default();
 
         if !has_more || next_cursor.is_empty() || next_cursor == cursor {
@@ -383,9 +398,7 @@ fn parse_user_detail_from_html(
     let detail = root
         .get("__DEFAULT_SCOPE__")
         .and_then(|v| v.get("webapp.user-detail"))
-        .ok_or_else(|| {
-            AppError::NotFound(format!("TikTok profile @{username} was not found"))
-        })?;
+        .ok_or_else(|| AppError::NotFound(format!("TikTok profile @{username} was not found")))?;
 
     let status_code = detail
         .get("statusCode")
@@ -429,7 +442,13 @@ fn parse_user_detail_from_html(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    Ok((sec_uid, nickname, avatar_url, private_account, open_favorite))
+    Ok((
+        sec_uid,
+        nickname,
+        avatar_url,
+        private_account,
+        open_favorite,
+    ))
 }
 
 #[cfg(test)]

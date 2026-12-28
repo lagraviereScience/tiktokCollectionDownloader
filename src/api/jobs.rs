@@ -202,7 +202,9 @@ pub async fn create_job(
         .sum();
 
     let mut tx = state.pool.begin().await?;
-    let resolved_encoding_mode = payload.encoding_mode.unwrap_or(EncodingMode::PreserveSource);
+    let resolved_encoding_mode = payload
+        .encoding_mode
+        .unwrap_or(EncodingMode::PreserveSource);
     let include_comments = payload.include_comments.unwrap_or(true);
     let avoid_h265 = payload.avoid_h265;
 
@@ -349,20 +351,21 @@ pub async fn get_job(
     .fetch_all(&state.pool)
     .await?
     .into_iter()
-    .map(|(video_id, collection_name, title, err)| JobVideoFailureDto {
-        video_id,
-        collection_name,
-        title,
-        error_message: err.unwrap_or_else(|| "Unknown error".to_string()),
-    })
+    .map(
+        |(video_id, collection_name, title, err)| JobVideoFailureDto {
+            video_id,
+            collection_name,
+            title,
+            error_message: err.unwrap_or_else(|| "Unknown error".to_string()),
+        },
+    )
     .collect();
 
-    let status_counts: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT status, COUNT(*) FROM job_videos WHERE job_id = ? GROUP BY status",
-    )
-    .bind(&job_id)
-    .fetch_all(&state.pool)
-    .await?;
+    let status_counts: Vec<(String, i64)> =
+        sqlx::query_as("SELECT status, COUNT(*) FROM job_videos WHERE job_id = ? GROUP BY status")
+            .bind(&job_id)
+            .fetch_all(&state.pool)
+            .await?;
 
     let mut pipeline = JobPipelineCounts::default();
     for (st, cnt) in status_counts {
@@ -453,7 +456,9 @@ pub async fn cancel_job(
     .execute(&state.pool)
     .await?;
 
-    Ok(Json(fetch_job_summary(&state.pool, &user.id, &job_id).await?))
+    Ok(Json(
+        fetch_job_summary(&state.pool, &user.id, &job_id).await?,
+    ))
 }
 
 pub async fn delete_job(
@@ -547,7 +552,10 @@ pub async fn download_archive(
                 .header(header::CONTENT_DISPOSITION, content_disp)
                 .header(header::ACCEPT_RANGES, "bytes")
                 .header(header::CONTENT_LENGTH, len.to_string())
-                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{file_size}"))
+                .header(
+                    header::CONTENT_RANGE,
+                    format!("bytes {start}-{end}/{file_size}"),
+                )
                 .body(Body::from_stream(stream))
                 .map_err(AppError::internal);
         }

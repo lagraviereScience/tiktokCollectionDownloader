@@ -88,7 +88,8 @@ impl CommentSchedulerInner {
         {
             let mut st = self.state.lock().await;
             st.active_global = st.active_global.saturating_sub(1);
-            self.active_atomic.store(st.active_global, Ordering::Relaxed);
+            self.active_atomic
+                .store(st.active_global, Ordering::Relaxed);
         }
         self.notify.notify_one();
     }
@@ -260,7 +261,11 @@ impl CommentScheduler {
         });
     }
 
-    pub async fn acquire(&self, user_id: &str, cancel: &CancellationToken) -> Option<CommentPermit> {
+    pub async fn acquire(
+        &self,
+        user_id: &str,
+        cancel: &CancellationToken,
+    ) -> Option<CommentPermit> {
         if cancel.is_cancelled() {
             return None;
         }
@@ -303,7 +308,12 @@ impl CommentScheduler {
         self.inner.requests_failed.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn record_video_archived(&self, text_retained: usize, replies_retained: usize, media_skipped: usize) {
+    pub fn record_video_archived(
+        &self,
+        text_retained: usize,
+        replies_retained: usize,
+        media_skipped: usize,
+    ) {
         self.inner.videos_archived.fetch_add(1, Ordering::Relaxed);
         self.inner
             .text_comments_retained
@@ -368,13 +378,17 @@ fn dispatch_one(
                 if !item.cancel.is_cancelled() && !item.grant.is_closed() {
                     st.active_global += 1;
                     st.last_start_at = Some(now);
-                    inner.active_atomic.store(st.active_global, Ordering::Relaxed);
+                    inner
+                        .active_atomic
+                        .store(st.active_global, Ordering::Relaxed);
                     let permit = CommentPermit {
                         inner: inner.clone(),
                     };
                     if item.grant.send(permit).is_err() {
                         st.active_global = st.active_global.saturating_sub(1);
-                        inner.active_atomic.store(st.active_global, Ordering::Relaxed);
+                        inner
+                            .active_atomic
+                            .store(st.active_global, Ordering::Relaxed);
                     } else {
                         dispatched = true;
                     }
@@ -426,13 +440,11 @@ mod tests {
 
         for i in 0..20 {
             let user = format!("user-{}", i % 3);
-            let permit = tokio::time::timeout(
-                Duration::from_secs(2),
-                sched.acquire(&user, &cancel),
-            )
-            .await
-            .expect("acquire should not time out within global limit")
-            .expect("permit should be granted");
+            let permit =
+                tokio::time::timeout(Duration::from_secs(2), sched.acquire(&user, &cancel))
+                    .await
+                    .expect("acquire should not time out within global limit")
+                    .expect("permit should be granted");
             permits.push(permit);
         }
 
@@ -444,9 +456,13 @@ mod tests {
         // A 21st request across any user must wait until a slot is released.
         let sched_21 = sched.clone();
         let cancel_21 = cancel.clone();
-        let waiter = tokio::spawn(async move { sched_21.acquire("user-overflow", &cancel_21).await });
+        let waiter =
+            tokio::spawn(async move { sched_21.acquire("user-overflow", &cancel_21).await });
         tokio::time::sleep(Duration::from_millis(80)).await;
-        assert!(!waiter.is_finished(), "21st permit must block while 20 are active");
+        assert!(
+            !waiter.is_finished(),
+            "21st permit must block while 20 are active"
+        );
         assert_eq!(sched.snapshot().await.queued_requests, 1);
 
         // Releasing one permit allows the 21st to proceed without exceeding 20 active.

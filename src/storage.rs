@@ -261,9 +261,15 @@ mod tests {
 
     #[test]
     fn sanitize_blocks_traversal_and_symbols() {
-        assert_eq!(sanitize_path_component("../../etc/passwd", "col", 64), "etc-passwd");
+        assert_eq!(
+            sanitize_path_component("../../etc/passwd", "col", 64),
+            "etc-passwd"
+        );
         assert_eq!(sanitize_path_component("...", "col", 64), "col");
-        assert_eq!(sanitize_path_component("  music: stuff?  ", "col", 64), "music-stuff");
+        assert_eq!(
+            sanitize_path_component("  music: stuff?  ", "col", 64),
+            "music-stuff"
+        );
         assert_eq!(sanitize_path_component("café 2026", "col", 64), "café 2026");
     }
 

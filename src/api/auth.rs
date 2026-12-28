@@ -75,7 +75,11 @@ pub async fn register(
         .await?;
 
     let token = create_session(&state.pool, &user_id, state.config.session_ttl_days).await?;
-    let cookie = build_session_cookie(token, state.config.cookie_secure, state.config.session_ttl_days);
+    let cookie = build_session_cookie(
+        token,
+        state.config.cookie_secure,
+        state.config.session_ttl_days,
+    );
 
     Ok((
         StatusCode::CREATED,
@@ -99,12 +103,11 @@ pub async fn login(
         return Err(AppError::InvalidCredentials);
     }
 
-    let row: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT id, login, password_hash FROM users WHERE login = ? COLLATE NOCASE",
-    )
-    .bind(login)
-    .fetch_optional(&state.pool)
-    .await?;
+    let row: Option<(String, String, String)> =
+        sqlx::query_as("SELECT id, login, password_hash FROM users WHERE login = ? COLLATE NOCASE")
+            .bind(login)
+            .fetch_optional(&state.pool)
+            .await?;
 
     let Some((user_id, canonical_login, hash)) = row else {
         return Err(AppError::InvalidCredentials);
@@ -115,7 +118,11 @@ pub async fn login(
     }
 
     let token = create_session(&state.pool, &user_id, state.config.session_ttl_days).await?;
-    let cookie = build_session_cookie(token, state.config.cookie_secure, state.config.session_ttl_days);
+    let cookie = build_session_cookie(
+        token,
+        state.config.cookie_secure,
+        state.config.session_ttl_days,
+    );
 
     Ok((
         jar.add(cookie),

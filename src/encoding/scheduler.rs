@@ -94,7 +94,8 @@ impl CompressionSchedulerInner {
         {
             let mut st = self.state.lock().await;
             st.active_global = st.active_global.saturating_sub(1);
-            self.active_atomic.store(st.active_global, Ordering::Relaxed);
+            self.active_atomic
+                .store(st.active_global, Ordering::Relaxed);
         }
         self.notify.notify_one();
     }
@@ -274,7 +275,9 @@ impl CompressionScheduler {
                                 if st.active_global > st.max_observed_active {
                                     st.max_observed_active = st.active_global;
                                 }
-                                inner.active_atomic.store(st.active_global, Ordering::Relaxed);
+                                inner
+                                    .active_atomic
+                                    .store(st.active_global, Ordering::Relaxed);
                                 inner
                                     .max_observed_atomic
                                     .fetch_max(st.active_global, Ordering::Relaxed);
@@ -285,7 +288,9 @@ impl CompressionScheduler {
                                 };
                                 if item.grant.send(permit).is_err() {
                                     st.active_global = st.active_global.saturating_sub(1);
-                                    inner.active_atomic.store(st.active_global, Ordering::Relaxed);
+                                    inner
+                                        .active_atomic
+                                        .store(st.active_global, Ordering::Relaxed);
                                 }
                             }
                         }
@@ -297,7 +302,11 @@ impl CompressionScheduler {
     }
 
     /// Acquire one of the globally shared compression slots (max 8 across all users/jobs/hardware).
-    pub async fn acquire(&self, user_id: &str, cancel: &CancellationToken) -> Option<CompressionPermit> {
+    pub async fn acquire(
+        &self,
+        user_id: &str,
+        cancel: &CancellationToken,
+    ) -> Option<CompressionPermit> {
         if cancel.is_cancelled() {
             return None;
         }
@@ -333,7 +342,9 @@ impl CompressionScheduler {
         final_bytes: u64,
     ) {
         self.inner.total_completed.fetch_add(1, Ordering::Relaxed);
-        self.inner.total_encode_ms.fetch_add(elapsed_ms, Ordering::Relaxed);
+        self.inner
+            .total_encode_ms
+            .fetch_add(elapsed_ms, Ordering::Relaxed);
         self.inner
             .original_bytes_total
             .fetch_add(orig_bytes, Ordering::Relaxed);
@@ -385,7 +396,11 @@ impl CompressionScheduler {
             failed: self.inner.failed.load(Ordering::Relaxed),
             original_bytes_total: self.inner.original_bytes_total.load(Ordering::Relaxed),
             final_bytes_total: self.inner.final_bytes_total.load(Ordering::Relaxed),
-            avg_compression_ms: if completed > 0 { total_ms / completed } else { 0 },
+            avg_compression_ms: if completed > 0 {
+                total_ms / completed
+            } else {
+                0
+            },
             resources,
         }
     }
@@ -428,7 +443,10 @@ mod tests {
 
         let observed = max_seen.load(Ordering::SeqCst);
         let snap = sched.snapshot().await;
-        assert!(observed <= 8, "observed {observed} > 8 concurrent compressions!");
+        assert!(
+            observed <= 8,
+            "observed {observed} > 8 concurrent compressions!"
+        );
         assert!(snap.max_observed_active <= 8);
         assert_eq!(snap.cpu_completed, 24);
         assert_eq!(snap.active_compression, 0);

@@ -128,12 +128,8 @@ pub async fn probe_gpu_encoder(ffmpeg_bin: &str, enable_gpu: bool) -> GpuCapabil
                 "h264_nvenc probe failed, falling back to CPU libx264: {err}"
             ))
         }
-        Ok(Err(e)) => {
-            GpuCapabilities::cpu_only(format!("Failed to spawn NVENC probe: {e}"))
-        }
-        Err(_) => {
-            GpuCapabilities::cpu_only("NVENC probe timed out; falling back to CPU libx264")
-        }
+        Ok(Err(e)) => GpuCapabilities::cpu_only(format!("Failed to spawn NVENC probe: {e}")),
+        Err(_) => GpuCapabilities::cpu_only("NVENC probe timed out; falling back to CPU libx264"),
     }
 }
 
@@ -159,8 +155,7 @@ pub fn is_browser_compatible_h264(info: &MediaInfo) -> bool {
     }
     let v_ok = matches!(info.video_codec.as_deref(), Some("h264"));
     let p_ok = matches!(info.pix_fmt.as_deref(), Some("yuv420p"));
-    let a_ok = !info.has_audio
-        || matches!(info.audio_codec.as_deref(), Some("aac" | "mp3"));
+    let a_ok = !info.has_audio || matches!(info.audio_codec.as_deref(), Some("aac" | "mp3"));
     v_ok && p_ok && a_ok
 }
 
@@ -231,11 +226,11 @@ pub fn calculate_bitrate_plan(
     // Reserve 5% of file size + 64 KiB for MP4/moov/interleaving overhead
     let overhead = ((max_size_bytes as f64) * 0.05).round() as u64 + 65_536;
     if max_size_bytes <= overhead + 16_384 {
-        let min_mb = (dur * (MIN_VIDEO_KBPS + if has_audio { MIN_AUDIO_KBPS } else { 0 }) as f64
-            * 1000.0
-            / 8.0
-            * 1.1)
-            / (1024.0 * 1024.0);
+        let min_mb =
+            (dur * (MIN_VIDEO_KBPS + if has_audio { MIN_AUDIO_KBPS } else { 0 }) as f64 * 1000.0
+                / 8.0
+                * 1.1)
+                / (1024.0 * 1024.0);
         return Err(format!(
             "Requested maximum size ({max_size_bytes} bytes) is too small for container overhead. Minimum practical size for a {dur:.1}s video is approximately {min_mb:.2} MB."
         ));
@@ -270,7 +265,8 @@ pub fn calculate_bitrate_plan(
         };
         (a as u32, (total_kbps - a).floor() as u32)
     } else {
-        let min_bytes = (dur * (MIN_AUDIO_KBPS + MIN_VIDEO_KBPS) as f64 * 1000.0 / 8.0) / 0.92 + 65_536.0;
+        let min_bytes =
+            (dur * (MIN_AUDIO_KBPS + MIN_VIDEO_KBPS) as f64 * 1000.0 / 8.0) / 0.92 + 65_536.0;
         return Err(format!(
             "Target size ({:.2} MB) cannot fit acceptable audio ({MIN_AUDIO_KBPS} kbps) and minimum video ({MIN_VIDEO_KBPS} kbps) for this {dur:.1}s video. Minimum practical size is ~{:.2} MB.",
             max_size_bytes as f64 / 1_000_000.0,
@@ -279,7 +275,8 @@ pub fn calculate_bitrate_plan(
     };
 
     if video_kbps < MIN_VIDEO_KBPS {
-        let min_bytes = (dur * (audio_kbps + MIN_VIDEO_KBPS) as f64 * 1000.0 / 8.0) / 0.92 + 65_536.0;
+        let min_bytes =
+            (dur * (audio_kbps + MIN_VIDEO_KBPS) as f64 * 1000.0 / 8.0) / 0.92 + 65_536.0;
         return Err(format!(
             "Target size ({:.2} MB) leaves only {video_kbps} kbps for video after preserving audio. Minimum practical size is ~{:.2} MB.",
             max_size_bytes as f64 / 1_000_000.0,
@@ -336,7 +333,11 @@ pub async fn probe_media(ffprobe_bin: &str, path: &Path) -> Result<MediaInfo, St
     let duration_secs = json
         .get("format")
         .and_then(|f| f.get("duration"))
-        .and_then(|d| d.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| d.as_f64()))
+        .and_then(|d| {
+            d.as_str()
+                .and_then(|s| s.parse::<f64>().ok())
+                .or_else(|| d.as_f64())
+        })
         .unwrap_or(0.0);
 
     let mut width = None;
@@ -351,17 +352,25 @@ pub async fn probe_media(ffprobe_bin: &str, path: &Path) -> Result<MediaInfo, St
         for s in streams {
             match s.get("codec_type").and_then(|v| v.as_str()) {
                 Some("video") if video_codec.is_none() => {
-                    video_codec = s.get("codec_name").and_then(|v| v.as_str()).map(String::from);
+                    video_codec = s
+                        .get("codec_name")
+                        .and_then(|v| v.as_str())
+                        .map(String::from);
                     pix_fmt = s.get("pix_fmt").and_then(|v| v.as_str()).map(String::from);
                     width = s.get("width").and_then(|v| v.as_u64()).map(|n| n as u32);
                     height = s.get("height").and_then(|v| v.as_u64()).map(|n| n as u32);
                 }
                 Some("audio") if !has_audio => {
                     has_audio = true;
-                    audio_codec = s.get("codec_name").and_then(|v| v.as_str()).map(String::from);
-                    audio_bitrate_bps = s
-                        .get("bit_rate")
-                        .and_then(|v| v.as_str().and_then(|b| b.parse::<u64>().ok()).or_else(|| v.as_u64()));
+                    audio_codec = s
+                        .get("codec_name")
+                        .and_then(|v| v.as_str())
+                        .map(String::from);
+                    audio_bitrate_bps = s.get("bit_rate").and_then(|v| {
+                        v.as_str()
+                            .and_then(|b| b.parse::<u64>().ok())
+                            .or_else(|| v.as_u64())
+                    });
                 }
                 _ => {}
             }
@@ -420,7 +429,10 @@ async fn process_audio_only(
                 .await
                 .map_err(|e| format!("Cannot stat audio output file: {e}"))?
                 .len();
-            if max_size_bytes.map(|limit| actual_size <= limit).unwrap_or(true) {
+            if max_size_bytes
+                .map(|limit| actual_size <= limit)
+                .unwrap_or(true)
+            {
                 let final_info = probe_media(ffprobe_bin, output)
                     .await
                     .unwrap_or_else(|_| source.clone());
@@ -453,7 +465,8 @@ async fn process_audio_only(
                     "Requested maximum size ({limit} bytes) is too small for this audio-only post."
                 ));
             }
-            let max_kbps = (((limit - overhead) as f64) * 0.90 * 8.0 / (dur * 1000.0)).floor() as u32;
+            let max_kbps =
+                (((limit - overhead) as f64) * 0.90 * 8.0 / (dur * 1000.0)).floor() as u32;
             if max_kbps < MIN_AUDIO_KBPS {
                 return Err(format!(
                     "Target size ({:.2} MB) cannot fit acceptable audio ({MIN_AUDIO_KBPS} kbps) for this {dur:.1}s audio-only post.",
@@ -585,7 +598,9 @@ pub async fn process_video(
     // without passing `-map 0:v:0` or wasting a GPU->CPU fallback attempt.
     if !source.has_video {
         if !source.has_audio {
-            return Err("Downloaded file contains neither a video nor an audio stream.".to_string());
+            return Err(
+                "Downloaded file contains neither a video nor an audio stream.".to_string(),
+            );
         }
         return process_audio_only(
             ffmpeg_bin,
@@ -611,14 +626,21 @@ pub async fn process_video(
             tokio::fs::copy(input, output)
                 .await
                 .map_err(|e| format!("Failed to copy source video: {e}"))?;
-            warnings.push("Container remux to MP4 was unavailable; preserved original container.".into());
+            warnings.push(
+                "Container remux to MP4 was unavailable; preserved original container.".into(),
+            );
         }
         let actual_size = tokio::fs::metadata(output)
             .await
             .map_err(|e| format!("Cannot stat output file: {e}"))?
             .len();
-        if max_size_bytes.map(|limit| actual_size <= limit).unwrap_or(true) {
-            let final_info = probe_media(ffprobe_bin, output).await.unwrap_or_else(|_| source.clone());
+        if max_size_bytes
+            .map(|limit| actual_size <= limit)
+            .unwrap_or(true)
+        {
+            let final_info = probe_media(ffprobe_bin, output)
+                .await
+                .unwrap_or_else(|_| source.clone());
             return Ok(EncodeResult {
                 original_size_bytes: source.file_size_bytes,
                 final_size_bytes: actual_size,
@@ -678,7 +700,9 @@ pub async fn process_video(
                 }
                 Err(e) => {
                     tracing::warn!("NVENC encode failed ({e}); falling back to CPU libx264");
-                    warnings.push("GPU encoding failed for this video; fell back to CPU libx264.".into());
+                    warnings.push(
+                        "GPU encoding failed for this video; fell back to CPU libx264.".into(),
+                    );
                     gpu_fallback = true;
                     encoder_used = "libx264".to_string();
                     run_ffmpeg_crf(
@@ -717,8 +741,13 @@ pub async fn process_video(
             .map_err(|e| format!("Cannot stat encoded output: {e}"))?
             .len();
 
-        if max_size_bytes.map(|limit| encoded_size <= limit).unwrap_or(true) {
-            let final_info = probe_media(ffprobe_bin, output).await.unwrap_or_else(|_| source.clone());
+        if max_size_bytes
+            .map(|limit| encoded_size <= limit)
+            .unwrap_or(true)
+        {
+            let final_info = probe_media(ffprobe_bin, output)
+                .await
+                .unwrap_or_else(|_| source.clone());
             if avoid_h265 && !is_browser_compatible_h264(&final_info) {
                 return Err(format!(
                     "H.264 compatibility verification failed (got codec={:?}, pix_fmt={:?}).",
@@ -764,7 +793,8 @@ pub async fn process_video(
                 mode,
                 *safety,
             )?;
-            match run_ffmpeg_nvenc_bitrate(ffmpeg_bin, input, output, &plan, source.has_audio).await {
+            match run_ffmpeg_nvenc_bitrate(ffmpeg_bin, input, output, &plan, source.has_audio).await
+            {
                 Ok(()) => {
                     last_size = tokio::fs::metadata(output)
                         .await
@@ -777,7 +807,9 @@ pub async fn process_video(
                                 attempt + 1
                             ));
                         }
-                        let final_info = probe_media(ffprobe_bin, output).await.unwrap_or_else(|_| source.clone());
+                        let final_info = probe_media(ffprobe_bin, output)
+                            .await
+                            .unwrap_or_else(|_| source.clone());
                         return Ok(EncodeResult {
                             original_size_bytes: source.file_size_bytes,
                             final_size_bytes: last_size,
@@ -797,7 +829,10 @@ pub async fn process_video(
                 }
                 Err(e) => {
                     tracing::warn!("NVENC size-constrained encode failed ({e}); falling back to CPU two-pass libx264");
-                    warnings.push("GPU size-constrained encode failed; fell back to CPU two-pass libx264.".into());
+                    warnings.push(
+                        "GPU size-constrained encode failed; fell back to CPU two-pass libx264."
+                            .into(),
+                    );
                     gpu_fallback = true;
                     break;
                 }
@@ -814,13 +849,8 @@ pub async fn process_video(
     // CPU two-pass libx264 fallback (or primary when GPU is unavailable)
     let safety_factors = [0.94, 0.85, 0.74, 0.62];
     for (attempt, safety) in safety_factors.iter().enumerate() {
-        let plan = calculate_bitrate_plan(
-            source.duration_secs,
-            limit,
-            source.has_audio,
-            mode,
-            *safety,
-        )?;
+        let plan =
+            calculate_bitrate_plan(source.duration_secs, limit, source.has_audio, mode, *safety)?;
 
         run_ffmpeg_two_pass(
             ffmpeg_bin,
@@ -845,7 +875,9 @@ pub async fn process_video(
                     attempt + 1
                 ));
             }
-            let final_info = probe_media(ffprobe_bin, output).await.unwrap_or_else(|_| source.clone());
+            let final_info = probe_media(ffprobe_bin, output)
+                .await
+                .unwrap_or_else(|_| source.clone());
             return Ok(EncodeResult {
                 original_size_bytes: source.file_size_bytes,
                 final_size_bytes: last_size,
@@ -1296,7 +1328,8 @@ mod tests {
 
     #[test]
     fn bitrate_plan_prioritizes_audio() {
-        let plan = calculate_bitrate_plan(30.0, 1_000_000, true, EncodingMode::Normal, 0.94).unwrap();
+        let plan =
+            calculate_bitrate_plan(30.0, 1_000_000, true, EncodingMode::Normal, 0.94).unwrap();
         assert!(plan.audio_kbps >= 64);
         assert!(plan.video_kbps >= MIN_VIDEO_KBPS);
         assert!(plan.reserved_overhead_bytes > 65_536);
@@ -1310,7 +1343,8 @@ mod tests {
 
     #[test]
     fn bitrate_plan_handles_no_audio() {
-        let plan = calculate_bitrate_plan(10.0, 1_000_000, false, EncodingMode::Normal, 0.94).unwrap();
+        let plan =
+            calculate_bitrate_plan(10.0, 1_000_000, false, EncodingMode::Normal, 0.94).unwrap();
         assert_eq!(plan.audio_kbps, 0);
         assert!(plan.video_kbps > 500);
     }

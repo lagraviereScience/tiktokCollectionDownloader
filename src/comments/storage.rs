@@ -5,11 +5,10 @@ use crate::errors::AppError;
 
 /// Validate that a TikTok video ID is strictly numeric before using it as a filename.
 pub fn validate_video_id_filename(video_id: &str) -> Result<(), AppError> {
-    if video_id.is_empty()
-        || video_id.len() > 40
-        || !video_id.chars().all(|c| c.is_ascii_digit())
-    {
-        return Err(AppError::BadRequest("Invalid TikTok video ID for comment file".to_string()));
+    if video_id.is_empty() || video_id.len() > 40 || !video_id.chars().all(|c| c.is_ascii_digit()) {
+        return Err(AppError::BadRequest(
+            "Invalid TikTok video ID for comment file".to_string(),
+        ));
     }
     Ok(())
 }

@@ -61,8 +61,16 @@ pub fn render_authors_csv(authors: &[AuthorExportRow], pseudonymize: bool) -> St
         let row = [
             csv_text(&a.author_id),
             csv_text(if pseudonymize { "" } else { opt_s(&a.username) }),
-            csv_text(if pseudonymize { "" } else { opt_s(&a.display_name) }),
-            csv_text(if pseudonymize { "" } else { opt_s(&a.profile_url) }),
+            csv_text(if pseudonymize {
+                ""
+            } else {
+                opt_s(&a.display_name)
+            }),
+            csv_text(if pseudonymize {
+                ""
+            } else {
+                opt_s(&a.profile_url)
+            }),
             csv_text(&a.status),
             opt_b(a.verified).to_string(),
             a.is_private.to_string(),
@@ -99,9 +107,17 @@ pub fn render_profiles_csv(
             latest_ids.contains(&s.id).to_string(),
             csv_text(&s.author_id),
             csv_text(if pseudonymize { "" } else { &s.original_url }),
-            csv_text(if pseudonymize { "" } else { opt_s(&s.canonical_url) }),
+            csv_text(if pseudonymize {
+                ""
+            } else {
+                opt_s(&s.canonical_url)
+            }),
             csv_text(if pseudonymize { "" } else { opt_s(&s.username) }),
-            csv_text(if pseudonymize { "" } else { opt_s(&s.display_name) }),
+            csv_text(if pseudonymize {
+                ""
+            } else {
+                opt_s(&s.display_name)
+            }),
             csv_text(&s.provider),
             csv_text(s.status.as_str()),
             csv_text(&s.extraction_method),
@@ -111,7 +127,11 @@ pub fn render_profiles_csv(
             csv_text(&s.strategies_attempted.join(";")),
             s.truncated.to_string(),
             http_s,
-            csv_text(if pseudonymize { "" } else { opt_s(&s.content_sha256) }),
+            csv_text(if pseudonymize {
+                ""
+            } else {
+                opt_s(&s.content_sha256)
+            }),
             format!("{:.2}", s.completeness),
             s.link_count.to_string(),
             s.unique_destination_count.to_string(),
@@ -138,10 +158,7 @@ pub fn render_profiles_csv(
 }
 
 /// Export individual extracted links to RFC 4180 CSV with full provenance & classification confidence.
-pub fn render_links_csv(
-    snapshots: &[LinktreeProfileSnapshot],
-    pseudonymize: bool,
-) -> String {
+pub fn render_links_csv(snapshots: &[LinktreeProfileSnapshot], pseudonymize: bool) -> String {
     let mut out = String::from(
         "link_id,stable_link_key,snapshot_id,author_id,position,source_section,group_header,link_type,title,description,original_url,normalized_url,original_hostname,registrable_domain,resolved_hostname,platform,platform_confidence,category,category_basis,classifier_version,icon_or_type,has_thumbnail,is_active,is_locked,is_duplicate,duplicate_of_id,validation_status,extracted_at\r\n",
     );
@@ -159,15 +176,31 @@ pub fn render_links_csv(
                 csv_text(&l.author_id),
                 l.position.to_string(),
                 csv_text(&l.source_section),
-                csv_text(if pseudonymize { "" } else { opt_s(&l.group_header) }),
+                csv_text(if pseudonymize {
+                    ""
+                } else {
+                    opt_s(&l.group_header)
+                }),
                 csv_text(opt_s(&l.link_type)),
                 csv_text(if pseudonymize { "" } else { opt_s(&l.title) }),
-                csv_text(if pseudonymize { "" } else { opt_s(&l.description) }),
+                csv_text(if pseudonymize {
+                    ""
+                } else {
+                    opt_s(&l.description)
+                }),
                 csv_text(if pseudonymize { "" } else { &l.original_url }),
                 csv_text(if pseudonymize { "" } else { &l.normalized_url }),
-                csv_text(if pseudonymize { "" } else { &l.original_hostname }),
+                csv_text(if pseudonymize {
+                    ""
+                } else {
+                    &l.original_hostname
+                }),
                 csv_text(&domain_out),
-                csv_text(if pseudonymize { "" } else { opt_s(&l.resolved_hostname) }),
+                csv_text(if pseudonymize {
+                    ""
+                } else {
+                    opt_s(&l.resolved_hostname)
+                }),
                 csv_text(&l.platform),
                 csv_text(l.platform_confidence.as_str()),
                 csv_text(&l.category),
@@ -205,8 +238,10 @@ pub fn render_platform_summary_csv(snapshots: &[LinktreeProfileSnapshot]) -> Str
 
     let mut total_unique_links = 0usize;
     let mut total_occurrences = 0usize;
-    let mut by_key: BTreeMap<(String, String), (usize, usize, HashSet<String>, Vec<usize>, usize, usize)> =
-        BTreeMap::new();
+    let mut by_key: BTreeMap<
+        (String, String),
+        (usize, usize, HashSet<String>, Vec<usize>, usize, usize),
+    > = BTreeMap::new();
 
     for s in &analyzed {
         for l in &s.links {
@@ -254,7 +289,10 @@ pub fn render_platform_summary_csv(snapshots: &[LinktreeProfileSnapshot]) -> Str
             0.0
         };
         let mean_pos = if !positions.is_empty() {
-            format!("{:.2}", positions.iter().sum::<usize>() as f64 / positions.len() as f64)
+            format!(
+                "{:.2}",
+                positions.iter().sum::<usize>() as f64 / positions.len() as f64
+            )
         } else {
             String::new()
         };
@@ -346,30 +384,61 @@ mod tests {
           {"type":"INSTAGRAM","url":"https://instagram.com/alice"}
         ]}}}
         </script>"#;
-        let snap = parse_linktree_document("author-001", "id:1", "https://linktr.ee/alice", html, Some(200), None, None, None).snapshot;
+        let snap = parse_linktree_document(
+            "author-001",
+            "id:1",
+            "https://linktr.ee/alice",
+            html,
+            Some(200),
+            None,
+            None,
+            None,
+        )
+        .snapshot;
         let latest = HashSet::from([snap.id.clone()]);
 
         let anon = render_profiles_csv(&[snap.clone()], &latest, true);
         assert!(anon.contains("\r\n"), "CSV must use RFC 4180 CRLF");
-        assert!(!anon.contains("alice"), "pseudonymized profile CSV must omit handle");
-        assert!(!anon.contains("=CMD"), "pseudonymized profile CSV must omit display_name");
+        assert!(
+            !anon.contains("alice"),
+            "pseudonymized profile CSV must omit handle"
+        );
+        assert!(
+            !anon.contains("=CMD"),
+            "pseudonymized profile CSV must omit display_name"
+        );
 
         let full = render_profiles_csv(&[snap.clone()], &latest, false);
-        assert!(full.contains("'=CMD|' /C calc'!A0"), "formula injection must be neutralized");
+        assert!(
+            full.contains("'=CMD|' /C calc'!A0"),
+            "formula injection must be neutralized"
+        );
 
         let links_anon = render_links_csv(&[snap.clone()], true);
-        assert!(links_anon.contains("[tenant].myshopify.com"), "multi-tenant domain must be generalized");
+        assert!(
+            links_anon.contains("[tenant].myshopify.com"),
+            "multi-tenant domain must be generalized"
+        );
         assert!(!links_anon.contains("brand.myshopify.com"));
         assert!(!links_anon.contains("HYPERLINK"));
 
         let links_full = render_links_csv(&[snap.clone()], false);
-        assert!(links_full.contains("'=HYPERLINK"), "formula prefix in title must be neutralized");
+        assert!(
+            links_full.contains("'=HYPERLINK"),
+            "formula prefix in title must be neutralized"
+        );
 
         let plat_csv = render_platform_summary_csv(&[snap]);
         // shopify: 2 occurrences, 1 unique, 1/1 creator (100%), primary_mean_position=1.00
-        assert!(plat_csv.contains("shopify,commerce_shop,2,1,1,1,1,100.00,50.00,66.67,2,0,1.00,1,1"), "got: {plat_csv}");
+        assert!(
+            plat_csv.contains("shopify,commerce_shop,2,1,1,1,1,100.00,50.00,66.67,2,0,1.00,1,1"),
+            "got: {plat_csv}"
+        );
         // instagram social_link has empty primary_mean_position!
-        assert!(plat_csv.contains("instagram,social_network,1,1,1,1,1,100.00,50.00,33.33,1,0,,0,0"), "got: {plat_csv}");
+        assert!(
+            plat_csv.contains("instagram,social_network,1,1,1,1,1,100.00,50.00,33.33,1,0,,0,0"),
+            "got: {plat_csv}"
+        );
 
         let dict = build_data_dictionary();
         assert_eq!(dict["schema_version"], RESEARCH_SCHEMA_VERSION);

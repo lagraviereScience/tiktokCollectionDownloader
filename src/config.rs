@@ -50,8 +50,7 @@ pub struct AppConfig {
 
 impl AppConfig {
     pub fn from_env() -> Self {
-        let bind_addr =
-            std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
+        let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
         let data_dir = std::env::var("DATA_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("/data"));
@@ -70,8 +69,7 @@ impl AppConfig {
             .filter(|s| !s.is_empty());
 
         let max_concurrent_jobs = parse_clamped_usize("MAX_CONCURRENT_JOBS", 4, 1, 32);
-        let max_concurrent_discovery =
-            parse_clamped_usize("MAX_CONCURRENT_DISCOVERY", 4, 1, 8);
+        let max_concurrent_discovery = parse_clamped_usize("MAX_CONCURRENT_DISCOVERY", 4, 1, 8);
         let max_concurrent_downloads =
             parse_clamped_usize("MAX_CONCURRENT_DOWNLOADS", 10, 1, HARD_MAX_DOWNLOADS);
         let max_concurrent_downloads_per_origin = parse_clamped_usize(
@@ -88,8 +86,12 @@ impl AppConfig {
         } else {
             parse_clamped_usize("MAX_CONCURRENT_FFMPEG", 8, 1, HARD_MAX_COMPRESSION)
         };
-        let min_concurrent_compression =
-            parse_clamped_usize("COMPRESSION_MIN_CONCURRENCY", 0, 0, max_concurrent_compression);
+        let min_concurrent_compression = parse_clamped_usize(
+            "COMPRESSION_MIN_CONCURRENCY",
+            0,
+            0,
+            max_concurrent_compression,
+        );
 
         let cpu_high_watermark = parse_clamped_f64("CPU_HIGH_WATERMARK", 75.0, 20.0, 99.0);
         let cpu_critical_watermark =
@@ -115,12 +117,10 @@ impl AppConfig {
         let download_max_retries = parse_clamped_u64("DOWNLOAD_MAX_RETRIES", 3, 0, 6) as u32;
         let ytdlp_concurrent_fragments =
             parse_clamped_u64("YTDLP_CONCURRENT_FRAGMENTS", 1, 1, 4) as u32;
-        let max_concurrent_comments =
-            parse_clamped_usize("MAX_CONCURRENT_COMMENTS", 4, 1, 32);
+        let max_concurrent_comments = parse_clamped_usize("MAX_CONCURRENT_COMMENTS", 4, 1, 32);
         let comment_start_interval_ms =
             parse_clamped_u64("COMMENT_START_INTERVAL_MS", 250, 0, 10_000);
-        let comment_page_size =
-            parse_clamped_u64("COMMENT_PAGE_SIZE", 50, 10, 50) as u32;
+        let comment_page_size = parse_clamped_u64("COMMENT_PAGE_SIZE", 50, 10, 50) as u32;
         let comment_max_root_pages =
             parse_clamped_u64("COMMENT_MAX_ROOT_PAGES", 500, 1, 5_000) as u32;
         let comment_max_reply_pages =
@@ -133,12 +133,9 @@ impl AppConfig {
             comment_retry_backoff_base_secs,
             600,
         );
-        let comment_max_retries =
-            parse_clamped_u64("COMMENT_MAX_RETRIES", 3, 0, 6) as u32;
-        let max_concurrent_authors =
-            parse_clamped_usize("MAX_CONCURRENT_AUTHORS", 3, 1, 6);
-        let author_start_interval_ms =
-            parse_clamped_u64("AUTHOR_START_INTERVAL_MS", 300, 0, 5_000);
+        let comment_max_retries = parse_clamped_u64("COMMENT_MAX_RETRIES", 3, 0, 6) as u32;
+        let max_concurrent_authors = parse_clamped_usize("MAX_CONCURRENT_AUTHORS", 3, 1, 6);
+        let author_start_interval_ms = parse_clamped_u64("AUTHOR_START_INTERVAL_MS", 300, 0, 5_000);
         let enable_gpu_encoding = std::env::var("ENABLE_GPU_ENCODING")
             .map(|v| !matches!(v.to_lowercase().as_str(), "false" | "0" | "no"))
             .unwrap_or(true);
@@ -273,14 +270,31 @@ mod tests {
     #[test]
     fn hard_ceilings_are_enforced() {
         std::env::set_var("TEST_CLAMP_DL", "99");
-        assert_eq!(parse_clamped_usize("TEST_CLAMP_DL", 10, 1, HARD_MAX_DOWNLOADS), 20);
+        assert_eq!(
+            parse_clamped_usize("TEST_CLAMP_DL", 10, 1, HARD_MAX_DOWNLOADS),
+            20
+        );
         std::env::set_var("TEST_CLAMP_CMP", "32");
-        assert_eq!(parse_clamped_usize("TEST_CLAMP_CMP", 8, 1, HARD_MAX_COMPRESSION), 8);
+        assert_eq!(
+            parse_clamped_usize("TEST_CLAMP_CMP", 8, 1, HARD_MAX_COMPRESSION),
+            8
+        );
         std::env::set_var("TEST_CLAMP_ZERO", "0");
-        assert_eq!(parse_clamped_usize("TEST_CLAMP_ZERO", 8, 1, HARD_MAX_COMPRESSION), 1);
+        assert_eq!(
+            parse_clamped_usize("TEST_CLAMP_ZERO", 8, 1, HARD_MAX_COMPRESSION),
+            1
+        );
         std::env::set_var("TEST_CLAMP_BAD", "notanumber");
-        assert_eq!(parse_clamped_usize("TEST_CLAMP_BAD", 10, 1, HARD_MAX_DOWNLOADS), 10);
-        for k in ["TEST_CLAMP_DL", "TEST_CLAMP_CMP", "TEST_CLAMP_ZERO", "TEST_CLAMP_BAD"] {
+        assert_eq!(
+            parse_clamped_usize("TEST_CLAMP_BAD", 10, 1, HARD_MAX_DOWNLOADS),
+            10
+        );
+        for k in [
+            "TEST_CLAMP_DL",
+            "TEST_CLAMP_CMP",
+            "TEST_CLAMP_ZERO",
+            "TEST_CLAMP_BAD",
+        ] {
             std::env::remove_var(k);
         }
     }

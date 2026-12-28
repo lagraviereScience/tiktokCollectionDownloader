@@ -9,7 +9,9 @@ use crate::comments::models::{
     CommentError, CommentErrorKind, CommentFetchOptions, CommentFetchResult, CommentStatus,
     RawComment,
 };
-use crate::comments::pagination::{decide_next_page, parse_cursor, parse_has_more, NextPageDecision};
+use crate::comments::pagination::{
+    decide_next_page, parse_cursor, parse_has_more, NextPageDecision,
+};
 use crate::comments::scheduler::CommentScheduler;
 use crate::comments::{BoxFuture, CommentProvider};
 
@@ -37,7 +39,12 @@ impl PublicWebCommentProvider {
             .redirect(reqwest::redirect::Policy::limited(5))
             .cookie_store(true)
             .build()
-            .map_err(|e| CommentError::new(CommentErrorKind::Permanent, format!("HTTP client init failed: {e}")))
+            .map_err(|e| {
+                CommentError::new(
+                    CommentErrorKind::Permanent,
+                    format!("HTTP client init failed: {e}"),
+                )
+            })
     }
 
     async fn get_json_with_retry(
@@ -138,11 +145,12 @@ impl PublicWebCommentProvider {
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("non-zero status_code")
                                 .to_string();
-                            let kind = if sc == 10000 || msg.to_ascii_lowercase().contains("disable") {
-                                CommentErrorKind::Disabled
-                            } else {
-                                CommentErrorKind::Unavailable
-                            };
+                            let kind =
+                                if sc == 10000 || msg.to_ascii_lowercase().contains("disable") {
+                                    CommentErrorKind::Disabled
+                                } else {
+                                    CommentErrorKind::Unavailable
+                                };
                             return Err(CommentError::new(
                                 kind,
                                 format!("TikTok comment status_code {sc}: {msg}"),
@@ -160,8 +168,8 @@ impl PublicWebCommentProvider {
                         break;
                     }
                     scheduler.record_retry();
-                    let delay = scheduler
-                        .backoff_delay(attempt, err.kind == CommentErrorKind::RateLimited);
+                    let delay =
+                        scheduler.backoff_delay(attempt, err.kind == CommentErrorKind::RateLimited);
                     tokio::select! {
                         _ = tokio::time::sleep(delay) => {}
                         _ = cancel.cancelled() => {
@@ -173,13 +181,23 @@ impl PublicWebCommentProvider {
         }
 
         scheduler.record_request_failure();
-        Err(last_err.unwrap_or_else(|| CommentError::new(CommentErrorKind::Permanent, "Comment fetch failed")))
+        Err(last_err.unwrap_or_else(|| {
+            CommentError::new(CommentErrorKind::Permanent, "Comment fetch failed")
+        }))
     }
 
-    pub fn parse_raw_comment(item: &Value, video_id: &str, source_index: usize) -> Option<RawComment> {
+    pub fn parse_raw_comment(
+        item: &Value,
+        video_id: &str,
+        source_index: usize,
+    ) -> Option<RawComment> {
         let id = item
             .get("cid")
-            .and_then(|v| v.as_str().map(ToString::to_string).or_else(|| v.as_i64().map(|n| n.to_string())))
+            .and_then(|v| {
+                v.as_str()
+                    .map(ToString::to_string)
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            })
             .filter(|s| !s.is_empty())?;
 
         // Preserve exact text string (Unicode, emoji, newlines, mentions, hashtags, URLs as text).
@@ -191,12 +209,20 @@ impl PublicWebCommentProvider {
 
         let parent_id = item
             .get("reply_id")
-            .and_then(|v| v.as_str().map(ToString::to_string).or_else(|| v.as_i64().map(|n| n.to_string())))
+            .and_then(|v| {
+                v.as_str()
+                    .map(ToString::to_string)
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            })
             .filter(|s| !s.is_empty() && s != "0");
 
         let reply_to_comment_id = item
             .get("reply_to_reply_id")
-            .and_then(|v| v.as_str().map(ToString::to_string).or_else(|| v.as_i64().map(|n| n.to_string())))
+            .and_then(|v| {
+                v.as_str()
+                    .map(ToString::to_string)
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            })
             .filter(|s| !s.is_empty() && s != "0");
 
         let user = item.get("user");
@@ -460,7 +486,10 @@ impl CommentProvider for PublicWebCommentProvider {
                         NextPageDecision::StoppedRepeatedCursor => {
                             replies_complete = false;
                             if note.is_none() {
-                                note = Some("Reply pagination stopped due to a repeated cursor.".to_string());
+                                note = Some(
+                                    "Reply pagination stopped due to a repeated cursor."
+                                        .to_string(),
+                                );
                             }
                             break;
                         }

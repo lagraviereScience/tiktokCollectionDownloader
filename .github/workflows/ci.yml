@@ -32,13 +32,11 @@ jobs:
       - name: Cache Cargo dependencies & build artifacts
         uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
 
-      - name: Verify formatting (advisory until codebase rustfmt baseline is normalized)
-        continue-on-error: true
+      - name: Verify formatting (mandatory)
         run: cargo fmt --all -- --check
 
-      - name: Run Clippy (advisory warnings)
-        continue-on-error: true
-        run: cargo clippy --all-targets
+      - name: Run Clippy (correctness & suspicious errors fail CI; style/dead_code warnings reported)
+        run: cargo clippy --all-targets -- -D clippy::correctness -D clippy::suspicious
 
       - name: Run unit tests (debug)
         run: cargo test --locked || cargo test
@@ -154,6 +152,7 @@ jobs:
           set -euo pipefail
           DATA_DIR="$(mktemp -d)"
           sudo chown -R 1000:1000 "$DATA_DIR"
+          sudo chmod 755 "$DATA_DIR"
 
           docker run -d --name exit-tiktok-ci \
             -p 127.0.0.1:18080:8080 \
@@ -163,7 +162,7 @@ jobs:
             -e ENABLE_GPU_ENCODING=false \
             exit-tiktok:ci
 
-          trap 'docker logs exit-tiktok-ci || true; docker rm -f exit-tiktok-ci || true; rm -rf "$DATA_DIR"' EXIT
+          trap 'docker logs exit-tiktok-ci || true; docker rm -f exit-tiktok-ci || true; sudo rm -rf "$DATA_DIR" || true' EXIT
 
           # Wait for /api/health
           for i in $(seq 1 30); do
@@ -176,7 +175,7 @@ jobs:
           jq -e --arg v "$EXPECTED_VERSION" '.status == "ok" and .database == true and .service == "exit-tiktok" and .version == $v' /tmp/health.json
 
           # Verify SQLite DB initialized on mounted persistent storage
-          test -f "$DATA_DIR/database/exit-tiktok.db"
+          sudo test -f "$DATA_DIR/database/exit-tiktok.db"
 
           # Verify bundled frontend, offline LocalApp assets, and CLI tools
           docker exec exit-tiktok-ci test -f /app/frontend/dist/index.html
@@ -205,6 +204,107 @@ jobs:
           test "$code" = "401"
 
           echo "Docker container smoke test PASSED."
+
+  windows-installer:
+    name: Windows PowerShell installer validation
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Parse PowerShell AST & test installer end-to-end on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("scripts/install-windows.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors -and $errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.Message }
+            exit 1
+          }
+          Write-Host "Windows pwsh AST parse PASSED."
+
+          # Test 1: Installer rejects Windows-container mode cleanly
+          $tmpBin = Join-Path $env:RUNNER_TEMP "mock-docker-win"
+          New-Item -ItemType Directory -Force -Path $tmpBin | Out-Null
+          @'
+          param([Parameter(ValueFromRemainingArguments=$true)]$ArgsList)
+          if ($ArgsList -contains "version") { Write-Output "Docker Compose version v2.30.0"; exit 0 }
+          if ($ArgsList -contains "info") { Write-Output "windows"; exit 0 }
+          exit 0
+          '@ | Set-Content (Join-Path $tmpBin "docker.ps1")
+          Set-Content (Join-Path $tmpBin "docker.cmd") "@echo off`r`npwsh -NoProfile -File `"%~dp0docker.ps1`" %*"
+          $env:PATH = "$tmpBin;$env:PATH"
+          $failedAsExpected = $false
+          try {
+            & .\scripts\install-windows.ps1 -InstallDir (Join-Path $env:RUNNER_TEMP "et-win-mode")
+          } catch {
+            if ($_.Exception.Message -like "*Linux containers*") {
+              $failedAsExpected = $true
+              Write-Host "Test 1 PASSED: rejected Windows container mode."
+            } else {
+              throw
+            }
+          }
+          if (-not $failedAsExpected) { throw "Expected installer to reject Windows container mode." }
+
+          # Test 2: Full installer flow with mocked Linux docker + local HTTP fixture server + health stub
+          @'
+          param([Parameter(ValueFromRemainingArguments=$true)]$ArgsList)
+          if ($ArgsList -contains "version") { Write-Output "Docker Compose version v2.30.0"; exit 0 }
+          if ($ArgsList -contains "info") { Write-Output "linux"; exit 0 }
+          exit 0
+          '@ | Set-Content (Join-Path $tmpBin "docker.ps1")
+
+          $fixturePort = 18923
+          $healthPort = 18924
+          $fixtureDir = Join-Path $env:RUNNER_TEMP "et-fixture"
+          $installDir = Join-Path $env:RUNNER_TEMP "et-install-test"
+          New-Item -ItemType Directory -Force -Path $fixtureDir | Out-Null
+          Copy-Item "compose.yaml" (Join-Path $fixtureDir "compose.yaml")
+          Copy-Item ".env.example" (Join-Path $fixtureDir ".env.example")
+          (Get-Content (Join-Path $fixtureDir ".env.example")) -replace "^HOST_PORT=.*","HOST_PORT=$healthPort" |
+            Set-Content (Join-Path $fixtureDir ".env.example")
+
+          $job = Start-Job -ScriptBlock {
+            param($dir, $fPort, $hPort)
+            $l1 = [System.Net.HttpListener]::new()
+            $l1.Prefixes.Add("http://127.0.0.1:$fPort/")
+            $l1.Prefixes.Add("http://127.0.0.1:$hPort/")
+            $l1.Start()
+            try {
+              for ($i = 0; $i -lt 5; $i++) {
+                $ctx = $l1.GetContext()
+                $path = $ctx.Request.Url.AbsolutePath.TrimStart("/")
+                if ($ctx.Request.Url.Port -eq $hPort -and $path -eq "api/health") {
+                  $bytes = [System.Text.Encoding]::UTF8.GetBytes('{"status":"ok","database":true,"service":"exit-tiktok"}')
+                  $ctx.Response.ContentType = "application/json"
+                } else {
+                  $file = Join-Path $dir $path
+                  $bytes = [System.IO.File]::ReadAllBytes($file)
+                  $ctx.Response.ContentType = "text/plain"
+                }
+                $ctx.Response.ContentLength64 = $bytes.Length
+                $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+                $ctx.Response.Close()
+              }
+            } finally {
+              $l1.Stop()
+            }
+          } -ArgumentList $fixtureDir, $fixturePort, $healthPort
+
+          Start-Sleep -Milliseconds 500
+          try {
+            & .\scripts\install-windows.ps1 -InstallDir $installDir -BaseUrlOverride "http://127.0.0.1:$fixturePort"
+            if (-not (Test-Path (Join-Path $installDir "compose.yaml"))) { throw "compose.yaml missing" }
+            if (-not (Test-Path (Join-Path $installDir ".env"))) { throw ".env missing" }
+            Write-Host "Test 2 PASSED: Windows installer download, .env creation, port parsing & health check succeeded."
+          } finally {
+            Stop-Job $job -ErrorAction SilentlyContinue | Out-Null
+            Remove-Job $job -Force -ErrorAction SilentlyContinue | Out-Null
+          }
+          Write-Host "Note: Live Docker Desktop + WSL2 Linux container runtime still requires an interactive Windows host."
 
   security:
     name: Security & secret scanning (advisory)

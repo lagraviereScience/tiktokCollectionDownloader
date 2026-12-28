@@ -138,11 +138,31 @@ impl LinktreeMetrics {
             failures: fails,
             access_denied_403: denied,
             rate_limited_429: rl,
-            avg_latency_ms: if reqs > 0 { lat as f64 / reqs as f64 } else { 0.0 },
-            avg_parse_ms: if profiles > 0 { parse as f64 / profiles as f64 } else { 0.0 },
-            cache_hit_rate: if profiles > 0 { (hits + not_mod + coal) as f64 / profiles as f64 } else { 0.0 },
-            failure_rate: if profiles > 0 { fails as f64 / profiles as f64 } else { 0.0 },
-            http_requests_per_profile: if profiles > 0 { reqs as f64 / profiles as f64 } else { 0.0 },
+            avg_latency_ms: if reqs > 0 {
+                lat as f64 / reqs as f64
+            } else {
+                0.0
+            },
+            avg_parse_ms: if profiles > 0 {
+                parse as f64 / profiles as f64
+            } else {
+                0.0
+            },
+            cache_hit_rate: if profiles > 0 {
+                (hits + not_mod + coal) as f64 / profiles as f64
+            } else {
+                0.0
+            },
+            failure_rate: if profiles > 0 {
+                fails as f64 / profiles as f64
+            } else {
+                0.0
+            },
+            http_requests_per_profile: if profiles > 0 {
+                reqs as f64 / profiles as f64
+            } else {
+                0.0
+            },
         }
     }
 }
@@ -192,7 +212,9 @@ impl LinktreeFetcher {
     ) -> LinktreeProfileSnapshot {
         let now_str = Utc::now().to_rfc3339();
         let Ok(parsed_url) = validate_external_url(raw_url) else {
-            self.metrics.profiles_processed.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .profiles_processed
+                .fetch_add(1, Ordering::Relaxed);
             self.metrics.failures.fetch_add(1, Ordering::Relaxed);
             return error_snapshot(
                 author_id,
@@ -206,7 +228,9 @@ impl LinktreeFetcher {
         };
         let host = normalize_host(parsed_url.host_str().unwrap_or(""));
         if host != "linktr.ee" && host != "www.linktr.ee" {
-            self.metrics.profiles_processed.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .profiles_processed
+                .fetch_add(1, Ordering::Relaxed);
             self.metrics.failures.fetch_add(1, Ordering::Relaxed);
             return error_snapshot(
                 author_id,
@@ -226,10 +250,15 @@ impl LinktreeFetcher {
         let leader_notify = if use_cache {
             loop {
                 if let Some(c) = self.cache.get(&cache_key).await {
-                    if c.cached_at.elapsed() < c.ttl && c.snapshot.status.is_successfully_analyzed() {
-                        self.metrics.profiles_processed.fetch_add(1, Ordering::Relaxed);
+                    if c.cached_at.elapsed() < c.ttl && c.snapshot.status.is_successfully_analyzed()
+                    {
+                        self.metrics
+                            .profiles_processed
+                            .fetch_add(1, Ordering::Relaxed);
                         self.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
-                        return rekey_snapshot(c.snapshot, author_id, author_key, &now_str, None, "cache");
+                        return rekey_snapshot(
+                            c.snapshot, author_id, author_key, &now_str, None, "cache",
+                        );
                     }
                 }
                 let maybe_wait = {
@@ -245,13 +274,19 @@ impl LinktreeFetcher {
                 };
                 if let Some(waiter) = maybe_wait {
                     waiter.notified().await;
-                    self.metrics.coalesced_waiters.fetch_add(1, Ordering::Relaxed);
+                    self.metrics
+                        .coalesced_waiters
+                        .fetch_add(1, Ordering::Relaxed);
                     // Re-check cache once leader finishes
                     if let Some(c) = self.cache.get(&cache_key).await {
                         if c.snapshot.status.is_successfully_analyzed() {
-                            self.metrics.profiles_processed.fetch_add(1, Ordering::Relaxed);
+                            self.metrics
+                                .profiles_processed
+                                .fetch_add(1, Ordering::Relaxed);
                             self.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
-                            return rekey_snapshot(c.snapshot, author_id, author_key, &now_str, None, "cache");
+                            return rekey_snapshot(
+                                c.snapshot, author_id, author_key, &now_str, None, "cache",
+                            );
                         }
                     }
                     // Leader failed; proceed as new attempt once.
@@ -263,7 +298,9 @@ impl LinktreeFetcher {
         };
 
         let result = self
-            .fetch_and_parse_inner(&cache_key, &canonical, author_id, author_key, raw_url, use_cache, &now_str)
+            .fetch_and_parse_inner(
+                &cache_key, &canonical, author_id, author_key, raw_url, use_cache, &now_str,
+            )
             .await;
 
         if let Some(n) = leader_notify {
@@ -291,7 +328,9 @@ impl LinktreeFetcher {
         };
 
         let Some(ref client) = self.client else {
-            self.metrics.profiles_processed.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .profiles_processed
+                .fetch_add(1, Ordering::Relaxed);
             self.metrics.failures.fetch_add(1, Ordering::Relaxed);
             return error_snapshot(
                 author_id,
@@ -319,7 +358,9 @@ impl LinktreeFetcher {
         }
 
         let Ok(_permit) = self.sem.acquire().await else {
-            self.metrics.profiles_processed.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .profiles_processed
+                .fetch_add(1, Ordering::Relaxed);
             self.metrics.failures.fetch_add(1, Ordering::Relaxed);
             return error_snapshot(
                 author_id,
@@ -333,7 +374,9 @@ impl LinktreeFetcher {
         };
 
         let if_none_match = stale_cached.as_ref().and_then(|c| c.etag.as_deref());
-        let if_modified_since = stale_cached.as_ref().and_then(|c| c.last_modified.as_deref());
+        let if_modified_since = stale_cached
+            .as_ref()
+            .and_then(|c| c.last_modified.as_deref());
 
         let mut last_err: Option<String> = None;
         let mut fetched_opt = None;
@@ -374,7 +417,9 @@ impl LinktreeFetcher {
         }
 
         let Some(fetched) = fetched_opt else {
-            self.metrics.profiles_processed.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .profiles_processed
+                .fetch_add(1, Ordering::Relaxed);
             self.metrics.failures.fetch_add(1, Ordering::Relaxed);
             return error_snapshot(
                 author_id,
@@ -397,8 +442,12 @@ impl LinktreeFetcher {
                     c.last_modified = fetched.last_modified;
                 }
                 self.cache.put(cache_key.to_string(), c.clone()).await;
-                self.metrics.profiles_processed.fetch_add(1, Ordering::Relaxed);
-                self.metrics.not_modified_304.fetch_add(1, Ordering::Relaxed);
+                self.metrics
+                    .profiles_processed
+                    .fetch_add(1, Ordering::Relaxed);
+                self.metrics
+                    .not_modified_304
+                    .fetch_add(1, Ordering::Relaxed);
                 return rekey_snapshot(
                     c.snapshot,
                     author_id,
@@ -408,7 +457,9 @@ impl LinktreeFetcher {
                     "not_modified_304",
                 );
             }
-            self.metrics.profiles_processed.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .profiles_processed
+                .fetch_add(1, Ordering::Relaxed);
             self.metrics.failures.fetch_add(1, Ordering::Relaxed);
             return error_snapshot(
                 author_id,
@@ -422,9 +473,13 @@ impl LinktreeFetcher {
         }
 
         if fetched.status == 403 {
-            self.metrics.profiles_processed.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .profiles_processed
+                .fetch_add(1, Ordering::Relaxed);
             self.metrics.failures.fetch_add(1, Ordering::Relaxed);
-            self.metrics.access_denied_403.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .access_denied_403
+                .fetch_add(1, Ordering::Relaxed);
             return error_snapshot(
                 author_id,
                 author_key,
@@ -443,9 +498,13 @@ impl LinktreeFetcher {
                 *cd = until;
             }
             drop(cd);
-            self.metrics.profiles_processed.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .profiles_processed
+                .fetch_add(1, Ordering::Relaxed);
             self.metrics.failures.fetch_add(1, Ordering::Relaxed);
-            self.metrics.rate_limited_429.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .rate_limited_429
+                .fetch_add(1, Ordering::Relaxed);
             return error_snapshot(
                 author_id,
                 author_key,
@@ -457,7 +516,9 @@ impl LinktreeFetcher {
             );
         }
         if fetched.status == 404 || fetched.status == 410 {
-            self.metrics.profiles_processed.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .profiles_processed
+                .fetch_add(1, Ordering::Relaxed);
             self.metrics.failures.fetch_add(1, Ordering::Relaxed);
             return error_snapshot(
                 author_id,
@@ -465,12 +526,17 @@ impl LinktreeFetcher {
                 raw_url,
                 LinktreeExtractionStatus::NotFound,
                 Some(fetched.status),
-                &format!("Linktree profile returned HTTP {} (not found).", fetched.status),
+                &format!(
+                    "Linktree profile returned HTTP {} (not found).",
+                    fetched.status
+                ),
                 now_str.to_string(),
             );
         }
         if fetched.status >= 400 {
-            self.metrics.profiles_processed.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .profiles_processed
+                .fetch_add(1, Ordering::Relaxed);
             self.metrics.failures.fetch_add(1, Ordering::Relaxed);
             return error_snapshot(
                 author_id,
@@ -497,7 +563,9 @@ impl LinktreeFetcher {
         self.metrics
             .total_parse_ms
             .fetch_add(parse_start.elapsed().as_millis() as u64, Ordering::Relaxed);
-        self.metrics.profiles_processed.fetch_add(1, Ordering::Relaxed);
+        self.metrics
+            .profiles_processed
+            .fetch_add(1, Ordering::Relaxed);
         self.metrics
             .links_extracted
             .fetch_add(outcome.snapshot.link_count as u64, Ordering::Relaxed);

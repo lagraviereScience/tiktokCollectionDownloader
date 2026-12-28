@@ -216,8 +216,14 @@ mod tests {
             compute_author_key(Some("6906848873604891649"), Some("renamed_handle")),
             "id:6906848873604891649"
         );
-        assert_eq!(compute_author_key(None, Some("@Alice_Dev")), "handle:alice_dev");
-        assert_eq!(compute_author_key(Some("not-a-number"), Some("@")), "unknown");
+        assert_eq!(
+            compute_author_key(None, Some("@Alice_Dev")),
+            "handle:alice_dev"
+        );
+        assert_eq!(
+            compute_author_key(Some("not-a-number"), Some("@")),
+            "unknown"
+        );
         assert_eq!(compute_author_key(None, Some("   ")), "unknown");
         assert_eq!(compute_author_key(None, Some("bad/handle?x=1")), "unknown");
 
@@ -235,7 +241,10 @@ mod tests {
 
     #[test]
     fn sanitizes_tiktok_handles_strictly() {
-        assert_eq!(sanitize_tiktok_handle(Some("@alice.dev_1")), Some("alice.dev_1".to_string()));
+        assert_eq!(
+            sanitize_tiktok_handle(Some("@alice.dev_1")),
+            Some("alice.dev_1".to_string())
+        );
         assert_eq!(sanitize_tiktok_handle(Some("alice/evil")), None);
         assert_eq!(sanitize_tiktok_handle(Some("alice?x=1")), None);
         assert_eq!(sanitize_tiktok_handle(Some("alice#frag")), None);
@@ -245,7 +254,9 @@ mod tests {
 
     #[test]
     fn extracts_unicode_hashtags_without_duplicates_or_url_fragments() {
-        let tags = extract_hashtags("Amazing #Rust #rust #cinéma #tech_2026 https://example.com/#frag (#AI)");
+        let tags = extract_hashtags(
+            "Amazing #Rust #rust #cinéma #tech_2026 https://example.com/#frag (#AI)",
+        );
         assert_eq!(tags, vec!["Rust", "cinéma", "tech_2026", "AI"]);
     }
 }

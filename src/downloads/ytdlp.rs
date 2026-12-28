@@ -25,10 +25,10 @@ pub struct CollectionVideoEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DownloadErrorKind {
-    RateLimited,    // HTTP 429
-    Forbidden,      // HTTP 403
-    Transient,      // 5xx, timeout, reset, DNS, temp network failure
-    Permanent,      // Deleted, private, unavailable, invalid URL
+    RateLimited, // HTTP 429
+    Forbidden,   // HTTP 403
+    Transient,   // 5xx, timeout, reset, DNS, temp network failure
+    Permanent,   // Deleted, private, unavailable, invalid URL
 }
 
 #[derive(Debug, Clone)]
@@ -173,7 +173,11 @@ pub async fn enumerate_collection_videos(
             .get("webpage_url")
             .and_then(|v| v.as_str())
             .filter(|s| !s.trim().is_empty())
-            .or_else(|| val.get("url").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()))
+            .or_else(|| {
+                val.get("url")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+            })
             .unwrap_or("")
             .to_string();
         if validate_video_url(&source_url).is_err() {
@@ -199,7 +203,11 @@ pub async fn enumerate_collection_videos(
             .map(|s| s.to_string());
         let uploader_id = val
             .get("uploader_id")
-            .and_then(|v| v.as_str().map(ToString::to_string).or_else(|| v.as_u64().map(|n| n.to_string())))
+            .and_then(|v| {
+                v.as_str()
+                    .map(ToString::to_string)
+                    .or_else(|| v.as_u64().map(|n| n.to_string()))
+            })
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
         let display_name = val
@@ -215,9 +223,7 @@ pub async fn enumerate_collection_videos(
             })
             .map(|s| s.to_string());
         let (published_at, published_at_precision) = parse_publication_date(&val);
-        let hashtags = crate::authors::extract_hashtags(
-            description.as_deref().unwrap_or(&title),
-        );
+        let hashtags = crate::authors::extract_hashtags(description.as_deref().unwrap_or(&title));
         let duration_secs = val.get("duration").and_then(|v| v.as_f64());
         let position = val
             .get("playlist_index")
@@ -254,10 +260,17 @@ pub fn parse_publication_date(val: &Value) -> (Option<String>, Option<String>) {
             }
         }
     }
-    if let Some(d) = val.get("upload_date").and_then(|v| v.as_str()).map(str::trim) {
+    if let Some(d) = val
+        .get("upload_date")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+    {
         if d.len() == 8 && d.chars().all(|c| c.is_ascii_digit()) {
             if let Ok(nd) = chrono::NaiveDate::parse_from_str(d, "%Y%m%d") {
-                return (Some(nd.format("%Y-%m-%d").to_string()), Some("date".to_string()));
+                return (
+                    Some(nd.format("%Y-%m-%d").to_string()),
+                    Some("date".to_string()),
+                );
             }
         }
     }
@@ -303,10 +316,12 @@ pub async fn download_single_video(
         kind: DownloadErrorKind::Permanent,
         message: e.to_string(),
     })?;
-    tokio::fs::create_dir_all(target_dir).await.map_err(|e| DownloadError {
-        kind: DownloadErrorKind::Transient,
-        message: format!("Failed to create download directory: {e}"),
-    })?;
+    tokio::fs::create_dir_all(target_dir)
+        .await
+        .map_err(|e| DownloadError {
+            kind: DownloadErrorKind::Transient,
+            message: format!("Failed to create download directory: {e}"),
+        })?;
 
     let safe_id: String = video_id
         .chars()
@@ -367,10 +382,12 @@ pub async fn download_single_video(
     }
 
     // Locate the downloaded file matching safe_id.*
-    let mut dir = tokio::fs::read_dir(target_dir).await.map_err(|e| DownloadError {
-        kind: DownloadErrorKind::Transient,
-        message: format!("Failed to read download dir: {e}"),
-    })?;
+    let mut dir = tokio::fs::read_dir(target_dir)
+        .await
+        .map_err(|e| DownloadError {
+            kind: DownloadErrorKind::Transient,
+            message: format!("Failed to read download dir: {e}"),
+        })?;
     let prefix = format!("{safe_id}.");
     while let Some(entry) = dir.next_entry().await.map_err(|e| DownloadError {
         kind: DownloadErrorKind::Transient,
@@ -438,7 +455,8 @@ mod tests {
 
     #[test]
     fn avoid_h265_selector_prefers_h264_and_avc_over_other_codecs() {
-        let sel = format_selector_for_mode(crate::encoding::ffmpeg::EncodingMode::PreserveSource, true);
+        let sel =
+            format_selector_for_mode(crate::encoding::ffmpeg::EncodingMode::PreserveSource, true);
         assert!(sel.starts_with("bestvideo[vcodec^=h264][format_id!=download]"));
         assert!(sel.contains("vcodec^=avc"));
         assert!(sel.ends_with("/best"));

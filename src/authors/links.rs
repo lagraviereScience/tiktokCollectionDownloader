@@ -19,9 +19,7 @@ const MAX_LINK_DESC_CHARS: usize = 240;
 
 fn bio_url_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r#"https?://[^\s<>"'\]]+"#).expect("valid static bio URL regex")
-    })
+    RE.get_or_init(|| Regex::new(r#"https?://[^\s<>"'\]]+"#).expect("valid static bio URL regex"))
 }
 
 fn next_data_re() -> &'static Regex {
@@ -331,7 +329,11 @@ fn push_or_upgrade_link(
 
 /// Merge newly fetched links with previously archived links so a failed/unavailable retry
 /// for an aggregator never destroys previously extracted child links.
-pub fn merge_author_links(prev: &[AuthorLink], next: &[AuthorLink], fetch_succeeded: bool) -> Vec<AuthorLink> {
+pub fn merge_author_links(
+    prev: &[AuthorLink],
+    next: &[AuthorLink],
+    fetch_succeeded: bool,
+) -> Vec<AuthorLink> {
     if !fetch_succeeded {
         return prev.to_vec();
     }
@@ -377,12 +379,10 @@ fn agg_label(agg: LinkAggregator) -> &'static str {
 }
 
 fn readable_domain(raw_url: &str) -> Option<String> {
-    Url::parse(raw_url)
-        .ok()
-        .and_then(|u| {
-            u.host_str()
-                .map(|h| normalize_host(h).trim_start_matches("www.").to_string())
-        })
+    Url::parse(raw_url).ok().and_then(|u| {
+        u.host_str()
+            .map(|h| normalize_host(h).trim_start_matches("www.").to_string())
+    })
 }
 
 async fn expand_aggregator_page(
@@ -546,7 +546,8 @@ pub fn parse_generic_aggregator_html(
         let stripped = html_tag_re().replace_all(inner, " ");
         let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
         let title = if collapsed.is_empty() {
-            readable_domain(&href).unwrap_or_else(|| href.chars().take(MAX_LINK_TITLE_CHARS).collect())
+            readable_domain(&href)
+                .unwrap_or_else(|| href.chars().take(MAX_LINK_TITLE_CHARS).collect())
         } else {
             decode_html_entities(&collapsed)
                 .chars()
@@ -651,8 +652,14 @@ mod tests {
 
     #[test]
     fn decodes_html_entities_single_pass_without_double_unescape() {
-        assert_eq!(decode_html_entities("&amp;lt;script&amp;gt;"), "&lt;script&gt;");
-        assert_eq!(decode_html_entities("a=1&amp;b=2 &#39;ok&#x27; &apos;!&apos;"), "a=1&b=2 'ok' '!'");
+        assert_eq!(
+            decode_html_entities("&amp;lt;script&amp;gt;"),
+            "&lt;script&gt;"
+        );
+        assert_eq!(
+            decode_html_entities("a=1&amp;b=2 &#39;ok&#x27; &apos;!&apos;"),
+            "a=1&b=2 'ok' '!'"
+        );
     }
 
     #[test]
@@ -661,7 +668,8 @@ mod tests {
         <a href="https://www.linktr.ee/help">Help</a>
         <a href="https://example.com/item?a=1&amp;b=2">Shop &amp; Go</a>
         "#;
-        let links = parse_generic_aggregator_html(html, "https://linktr.ee/demo", LinkAggregator::Linktree);
+        let links =
+            parse_generic_aggregator_html(html, "https://linktr.ee/demo", LinkAggregator::Linktree);
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].url, "https://example.com/item?a=1&b=2");
         assert_eq!(links[0].title, "Shop & Go");
@@ -677,18 +685,43 @@ mod tests {
                 "https://example.org/work"
             ]
         );
-        assert_eq!(detect_link_aggregator("https://linktr.ee./alice"), Some(LinkAggregator::Linktree));
+        assert_eq!(
+            detect_link_aggregator("https://linktr.ee./alice"),
+            Some(LinkAggregator::Linktree)
+        );
     }
 
     #[test]
     fn merge_retains_previous_aggregator_links_on_partial_retry_failure() {
         let prev = vec![
-            AuthorLink { title: "Linktree (1 link)".into(), url: "https://linktr.ee/a".into(), description: None, source: "bio_link".into(), status: LinkExtractionStatus::Available, position: Some(1), note: None },
-            AuthorLink { title: "Portfolio".into(), url: "https://portfolio.example".into(), description: Some("Work".into()), source: "linktree".into(), status: LinkExtractionStatus::Available, position: Some(2), note: None },
+            AuthorLink {
+                title: "Linktree (1 link)".into(),
+                url: "https://linktr.ee/a".into(),
+                description: None,
+                source: "bio_link".into(),
+                status: LinkExtractionStatus::Available,
+                position: Some(1),
+                note: None,
+            },
+            AuthorLink {
+                title: "Portfolio".into(),
+                url: "https://portfolio.example".into(),
+                description: Some("Work".into()),
+                source: "linktree".into(),
+                status: LinkExtractionStatus::Available,
+                position: Some(2),
+                note: None,
+            },
         ];
-        let next = vec![
-            AuthorLink { title: "Linktree".into(), url: "https://linktr.ee/a".into(), description: None, source: "bio_link".into(), status: LinkExtractionStatus::Unavailable, position: Some(1), note: Some("HTTP 403".into()) },
-        ];
+        let next = vec![AuthorLink {
+            title: "Linktree".into(),
+            url: "https://linktr.ee/a".into(),
+            description: None,
+            source: "bio_link".into(),
+            status: LinkExtractionStatus::Unavailable,
+            position: Some(1),
+            note: Some("HTTP 403".into()),
+        }];
         let merged = merge_author_links(&prev, &next, true);
         assert_eq!(merged.len(), 2);
         assert!(merged.iter().any(|l| l.url == "https://portfolio.example"));

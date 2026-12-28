@@ -220,7 +220,10 @@ mod tests {
     async fn new_user_has_empty_history_and_valid_profiles_deduplicate_and_reorder() {
         let (dir, pool) = setup_test_db().await;
 
-        assert!(list_recent_profiles(&pool, "u1", 20).await.unwrap().is_empty());
+        assert!(list_recent_profiles(&pool, "u1", 20)
+            .await
+            .unwrap()
+            .is_empty());
 
         let p1 = record_recent_profile(
             &pool,
@@ -247,9 +250,10 @@ mod tests {
 
         // Reusing normalized equivalent moves it back to top without duplicating or erasing display_name
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        let reused = record_recent_profile(&pool, "u1", "https://m.tiktok.com/@mrjay42__/", None, 20)
-            .await
-            .unwrap();
+        let reused =
+            record_recent_profile(&pool, "u1", "https://m.tiktok.com/@mrjay42__/", None, 20)
+                .await
+                .unwrap();
         assert_eq!(reused.id, p1.id);
         assert_eq!(reused.display_name.as_deref(), Some("Mr Jay"));
 
@@ -265,12 +269,41 @@ mod tests {
     async fn rejects_invalid_and_non_profile_urls() {
         let (dir, pool) = setup_test_db().await;
 
-        assert!(record_recent_profile(&pool, "u1", "https://evil.com/@alice", None, 20).await.is_err());
-        assert!(record_recent_profile(&pool, "u1", "https://www.tiktok.com/@alice/video/123", None, 20).await.is_err());
-        assert!(record_recent_profile(&pool, "u1", "https://www.tiktok.com/@alice/collection/test-1", None, 20).await.is_err());
-        assert!(record_recent_profile(&pool, "u1", "not a url", None, 20).await.is_err());
-        assert!(record_recent_profile(&pool, "u1", "file:///etc/passwd", None, 20).await.is_err());
-        assert!(list_recent_profiles(&pool, "u1", 20).await.unwrap().is_empty());
+        assert!(
+            record_recent_profile(&pool, "u1", "https://evil.com/@alice", None, 20)
+                .await
+                .is_err()
+        );
+        assert!(record_recent_profile(
+            &pool,
+            "u1",
+            "https://www.tiktok.com/@alice/video/123",
+            None,
+            20
+        )
+        .await
+        .is_err());
+        assert!(record_recent_profile(
+            &pool,
+            "u1",
+            "https://www.tiktok.com/@alice/collection/test-1",
+            None,
+            20
+        )
+        .await
+        .is_err());
+        assert!(record_recent_profile(&pool, "u1", "not a url", None, 20)
+            .await
+            .is_err());
+        assert!(
+            record_recent_profile(&pool, "u1", "file:///etc/passwd", None, 20)
+                .await
+                .is_err()
+        );
+        assert!(list_recent_profiles(&pool, "u1", 20)
+            .await
+            .unwrap()
+            .is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -279,11 +312,17 @@ mod tests {
     async fn isolates_users_prunes_limit_and_cascades_on_account_delete() {
         let (dir, pool) = setup_test_db().await;
 
-        let u1_p = record_recent_profile(&pool, "u1", "@alice_one", None, 2).await.unwrap();
+        let u1_p = record_recent_profile(&pool, "u1", "@alice_one", None, 2)
+            .await
+            .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        record_recent_profile(&pool, "u1", "@alice_two", None, 2).await.unwrap();
+        record_recent_profile(&pool, "u1", "@alice_two", None, 2)
+            .await
+            .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        record_recent_profile(&pool, "u1", "@alice_three", None, 2).await.unwrap();
+        record_recent_profile(&pool, "u1", "@alice_three", None, 2)
+            .await
+            .unwrap();
 
         let u1_list = list_recent_profiles(&pool, "u1", 20).await.unwrap();
         assert_eq!(u1_list.len(), 2);
@@ -291,7 +330,9 @@ mod tests {
         assert_eq!(u1_list[1].username, "alice_two");
 
         // Bob cannot see or delete Alice's saved profiles
-        record_recent_profile(&pool, "u2", "@bob_only", None, 20).await.unwrap();
+        record_recent_profile(&pool, "u2", "@bob_only", None, 20)
+            .await
+            .unwrap();
         let u2_list = list_recent_profiles(&pool, "u2", 20).await.unwrap();
         assert_eq!(u2_list.len(), 1);
         assert_eq!(u2_list[0].username, "bob_only");
@@ -303,7 +344,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(del.rows_affected(), 0);
-        assert_eq!(list_recent_profiles(&pool, "u1", 20).await.unwrap().len(), 2);
+        assert_eq!(
+            list_recent_profiles(&pool, "u1", 20).await.unwrap().len(),
+            2
+        );
 
         // Removing one entry works strictly for owner
         let _ = u1_p;
@@ -314,7 +358,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(del_own.rows_affected(), 1);
-        assert_eq!(list_recent_profiles(&pool, "u1", 20).await.unwrap().len(), 1);
+        assert_eq!(
+            list_recent_profiles(&pool, "u1", 20).await.unwrap().len(),
+            1
+        );
 
         // Clearing u1 history leaves u2 untouched
         sqlx::query("DELETE FROM user_recent_profiles WHERE user_id = ?")
@@ -322,8 +369,14 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert!(list_recent_profiles(&pool, "u1", 20).await.unwrap().is_empty());
-        assert_eq!(list_recent_profiles(&pool, "u2", 20).await.unwrap().len(), 1);
+        assert!(list_recent_profiles(&pool, "u1", 20)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            list_recent_profiles(&pool, "u2", 20).await.unwrap().len(),
+            1
+        );
 
         // Deleting account cascades profile history
         sqlx::query("DELETE FROM users WHERE id = ?")
@@ -331,7 +384,10 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert!(list_recent_profiles(&pool, "u2", 20).await.unwrap().is_empty());
+        assert!(list_recent_profiles(&pool, "u2", 20)
+            .await
+            .unwrap()
+            .is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

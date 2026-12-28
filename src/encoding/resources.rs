@@ -145,7 +145,9 @@ pub fn compute_adaptive_decision(
 
     // High pressure -> step down gradually without killing running jobs
     if cpu_high && (!gpu_available || gpu_high) {
-        let next = current_target.saturating_sub(2).max(policy.min_concurrency.max(1).min(policy.max_concurrency));
+        let next = current_target
+            .saturating_sub(2)
+            .max(policy.min_concurrency.max(1).min(policy.max_concurrency));
         let reason = if next < current_target {
             Some("high CPU+GPU pressure")
         } else {

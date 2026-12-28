@@ -1,8 +1,8 @@
-use std::path::Path;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
     SqlitePool,
 };
+use std::path::Path;
 
 pub async fn init_db(db_path: &Path) -> Result<SqlitePool, sqlx::Error> {
     if let Some(parent) = db_path.parent() {
@@ -292,13 +292,43 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     // Additive comment-archiving columns (enabled by default for new jobs;
     // existing legacy jobs default to include_comments = 0 if needed via backfill? Actually keep DEFAULT 1 for new jobs;
     // existing schema has no active jobs in prod.)
-    add_column_if_missing(pool, "jobs", "include_comments", "INTEGER NOT NULL DEFAULT 1").await?;
+    add_column_if_missing(
+        pool,
+        "jobs",
+        "include_comments",
+        "INTEGER NOT NULL DEFAULT 1",
+    )
+    .await?;
     add_column_if_missing(pool, "jobs", "avoid_h265", "INTEGER NOT NULL DEFAULT 0").await?;
-    add_column_if_missing(pool, "jobs", "overall_progress", "REAL NOT NULL DEFAULT 0.0").await?;
+    add_column_if_missing(
+        pool,
+        "jobs",
+        "overall_progress",
+        "REAL NOT NULL DEFAULT 0.0",
+    )
+    .await?;
     add_column_if_missing(pool, "jobs", "video_progress", "REAL NOT NULL DEFAULT 0.0").await?;
-    add_column_if_missing(pool, "jobs", "comment_progress", "REAL NOT NULL DEFAULT 0.0").await?;
-    add_column_if_missing(pool, "jobs", "packaging_progress", "REAL NOT NULL DEFAULT 0.0").await?;
-    add_column_if_missing(pool, "jobs", "archive_validated", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(
+        pool,
+        "jobs",
+        "comment_progress",
+        "REAL NOT NULL DEFAULT 0.0",
+    )
+    .await?;
+    add_column_if_missing(
+        pool,
+        "jobs",
+        "packaging_progress",
+        "REAL NOT NULL DEFAULT 0.0",
+    )
+    .await?;
+    add_column_if_missing(
+        pool,
+        "jobs",
+        "archive_validated",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
 
     // Backfill completed existing jobs so their persisted unified progress matches reality
     let _ = sqlx::query(
@@ -316,29 +346,113 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await;
-    add_column_if_missing(pool, "jobs", "comments_complete_videos", "INTEGER NOT NULL DEFAULT 0").await?;
-    add_column_if_missing(pool, "jobs", "comments_partial_videos", "INTEGER NOT NULL DEFAULT 0").await?;
-    add_column_if_missing(pool, "jobs", "comments_unavailable_videos", "INTEGER NOT NULL DEFAULT 0").await?;
-    add_column_if_missing(pool, "jobs", "comments_failed_videos", "INTEGER NOT NULL DEFAULT 0").await?;
-    add_column_if_missing(pool, "jobs", "total_text_comments", "INTEGER NOT NULL DEFAULT 0").await?;
-    add_column_if_missing(pool, "jobs", "total_replies_retrieved", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(
+        pool,
+        "jobs",
+        "comments_complete_videos",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
+    add_column_if_missing(
+        pool,
+        "jobs",
+        "comments_partial_videos",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
+    add_column_if_missing(
+        pool,
+        "jobs",
+        "comments_unavailable_videos",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
+    add_column_if_missing(
+        pool,
+        "jobs",
+        "comments_failed_videos",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
+    add_column_if_missing(
+        pool,
+        "jobs",
+        "total_text_comments",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
+    add_column_if_missing(
+        pool,
+        "jobs",
+        "total_replies_retrieved",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
 
-    add_column_if_missing(pool, "job_videos", "comment_status", "TEXT NOT NULL DEFAULT 'pending'").await?;
+    add_column_if_missing(
+        pool,
+        "job_videos",
+        "comment_status",
+        "TEXT NOT NULL DEFAULT 'pending'",
+    )
+    .await?;
     add_column_if_missing(pool, "job_videos", "comment_source", "TEXT").await?;
     add_column_if_missing(pool, "job_videos", "comment_relative_path", "TEXT").await?;
-    add_column_if_missing(pool, "job_videos", "comment_root_count", "INTEGER NOT NULL DEFAULT 0").await?;
-    add_column_if_missing(pool, "job_videos", "comment_reply_count", "INTEGER NOT NULL DEFAULT 0").await?;
-    add_column_if_missing(pool, "job_videos", "comment_text_retained", "INTEGER NOT NULL DEFAULT 0").await?;
-    add_column_if_missing(pool, "job_videos", "comment_media_skipped", "INTEGER NOT NULL DEFAULT 0").await?;
-    add_column_if_missing(pool, "job_videos", "comment_pages_retrieved", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(
+        pool,
+        "job_videos",
+        "comment_root_count",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
+    add_column_if_missing(
+        pool,
+        "job_videos",
+        "comment_reply_count",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
+    add_column_if_missing(
+        pool,
+        "job_videos",
+        "comment_text_retained",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
+    add_column_if_missing(
+        pool,
+        "job_videos",
+        "comment_media_skipped",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
+    add_column_if_missing(
+        pool,
+        "job_videos",
+        "comment_pages_retrieved",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
     add_column_if_missing(pool, "job_videos", "comment_error", "TEXT").await?;
     add_column_if_missing(pool, "job_videos", "comment_archived_at", "TEXT").await?;
 
     // Additive author-profile and publication-date metadata for ReplicatedBio & Your Statistics
     add_column_if_missing(pool, "jobs", "authors_total", "INTEGER NOT NULL DEFAULT 0").await?;
-    add_column_if_missing(pool, "jobs", "authors_complete", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(
+        pool,
+        "jobs",
+        "authors_complete",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
     add_column_if_missing(pool, "jobs", "authors_failed", "INTEGER NOT NULL DEFAULT 0").await?;
-    add_column_if_missing(pool, "job_authors", "linktree_status", "TEXT NOT NULL DEFAULT 'pending'").await?;
+    add_column_if_missing(
+        pool,
+        "job_authors",
+        "linktree_status",
+        "TEXT NOT NULL DEFAULT 'pending'",
+    )
+    .await?;
     add_column_if_missing(pool, "job_videos", "description", "TEXT").await?;
     add_column_if_missing(pool, "job_videos", "uploader_id", "TEXT").await?;
     add_column_if_missing(pool, "job_videos", "uploader_display_name", "TEXT").await?;
@@ -349,13 +463,55 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 
     // Additive Linktree v0.15.0 provenance, reclassification & completeness diagnostics columns
     add_column_if_missing(pool, "linktree_snapshots", "author_id", "TEXT").await?;
-    add_column_if_missing(pool, "linktree_snapshots", "classifier_version", "TEXT NOT NULL DEFAULT 'linktree-classifier/1.0.0'").await?;
-    add_column_if_missing(pool, "linktree_snapshots", "ingest_source", "TEXT NOT NULL DEFAULT 'live_fetch'").await?;
-    add_column_if_missing(pool, "linktree_snapshots", "strategies_attempted_json", "TEXT NOT NULL DEFAULT '[]'").await?;
-    add_column_if_missing(pool, "linktree_snapshots", "truncated", "INTEGER NOT NULL DEFAULT 0").await?;
-    add_column_if_missing(pool, "linktree_snapshots", "notes_json", "TEXT NOT NULL DEFAULT '[]'").await?;
-    add_column_if_missing(pool, "linktree_links", "stable_link_key", "TEXT NOT NULL DEFAULT ''").await?;
-    add_column_if_missing(pool, "linktree_links", "classifier_version", "TEXT NOT NULL DEFAULT 'linktree-classifier/1.0.0'").await?;
+    add_column_if_missing(
+        pool,
+        "linktree_snapshots",
+        "classifier_version",
+        "TEXT NOT NULL DEFAULT 'linktree-classifier/1.0.0'",
+    )
+    .await?;
+    add_column_if_missing(
+        pool,
+        "linktree_snapshots",
+        "ingest_source",
+        "TEXT NOT NULL DEFAULT 'live_fetch'",
+    )
+    .await?;
+    add_column_if_missing(
+        pool,
+        "linktree_snapshots",
+        "strategies_attempted_json",
+        "TEXT NOT NULL DEFAULT '[]'",
+    )
+    .await?;
+    add_column_if_missing(
+        pool,
+        "linktree_snapshots",
+        "truncated",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
+    add_column_if_missing(
+        pool,
+        "linktree_snapshots",
+        "notes_json",
+        "TEXT NOT NULL DEFAULT '[]'",
+    )
+    .await?;
+    add_column_if_missing(
+        pool,
+        "linktree_links",
+        "stable_link_key",
+        "TEXT NOT NULL DEFAULT ''",
+    )
+    .await?;
+    add_column_if_missing(
+        pool,
+        "linktree_links",
+        "classifier_version",
+        "TEXT NOT NULL DEFAULT 'linktree-classifier/1.0.0'",
+    )
+    .await?;
 
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_jobs_artifacts_expire ON jobs(artifacts_expire_at);",

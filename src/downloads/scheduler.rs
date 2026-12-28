@@ -103,7 +103,8 @@ impl DownloadSchedulerInner {
                     st.active_per_origin.remove(origin);
                 }
             }
-            self.active_atomic.store(st.active_global, Ordering::Relaxed);
+            self.active_atomic
+                .store(st.active_global, Ordering::Relaxed);
         }
         self.notify.notify_one();
     }
@@ -123,7 +124,8 @@ impl DownloadSchedulerInner {
     async fn record_success(&self, bytes: u64, elapsed_ms: u64) {
         self.succeeded.fetch_add(1, Ordering::Relaxed);
         self.bytes_downloaded.fetch_add(bytes, Ordering::Relaxed);
-        self.total_download_ms.fetch_add(elapsed_ms, Ordering::Relaxed);
+        self.total_download_ms
+            .fetch_add(elapsed_ms, Ordering::Relaxed);
 
         let mut st = self.state.lock().await;
         st.consecutive_successes += 1;
@@ -342,7 +344,11 @@ impl DownloadScheduler {
         let succeeded = self.inner.succeeded.load(Ordering::Relaxed);
         let bytes = self.inner.bytes_downloaded.load(Ordering::Relaxed);
         let total_ms = self.inner.total_download_ms.load(Ordering::Relaxed);
-        let avg_download_ms = if succeeded > 0 { total_ms / succeeded } else { 0 };
+        let avg_download_ms = if succeeded > 0 {
+            total_ms / succeeded
+        } else {
+            0
+        };
         let avg_speed_kbps = if total_ms > 0 {
             (bytes.saturating_mul(8)) / total_ms
         } else {
@@ -411,7 +417,9 @@ fn dispatch_one(
                         st.max_observed_active = st.active_global;
                     }
                     st.last_start_at = Some(now);
-                    inner.active_atomic.store(st.active_global, Ordering::Relaxed);
+                    inner
+                        .active_atomic
+                        .store(st.active_global, Ordering::Relaxed);
 
                     let permit = DownloadPermit {
                         scheduler: inner.clone(),
@@ -426,7 +434,9 @@ fn dispatch_one(
                                 st.active_per_origin.remove(&item.origin);
                             }
                         }
-                        inner.active_atomic.store(st.active_global, Ordering::Relaxed);
+                        inner
+                            .active_atomic
+                            .store(st.active_global, Ordering::Relaxed);
                     } else {
                         dispatched = true;
                     }
@@ -530,9 +540,8 @@ mod tests {
         let p1 = sched.acquire("u1", "www.tiktok.com", &c1).await.unwrap();
         let s2 = sched.clone();
         let c2_clone = c2.clone();
-        let wait_task = tokio::spawn(async move {
-            s2.acquire("u2", "www.tiktok.com", &c2_clone).await
-        });
+        let wait_task =
+            tokio::spawn(async move { s2.acquire("u2", "www.tiktok.com", &c2_clone).await });
 
         tokio::time::sleep(Duration::from_millis(20)).await;
         c2.cancel();

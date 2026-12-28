@@ -10,23 +10,13 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::archives::zip_builder::{
-    build_archive_zip, ArchiveManifest, AuthorFileToPack, CommentFileToPack,
-    ManifestAuthorSummary, ManifestCollection, ManifestVideo, ManifestVideoComments,
-    ResearchFileToPack, VideoToPack,
+    build_archive_zip, ArchiveManifest, AuthorFileToPack, CommentFileToPack, ManifestAuthorSummary,
+    ManifestCollection, ManifestVideo, ManifestVideoComments, ResearchFileToPack, VideoToPack,
 };
 use crate::authors::extractor::fetch_author_profile_snapshot;
 use crate::authors::links::{detect_link_aggregator, merge_author_links, LinkAggregator};
 use crate::authors::{
     compute_author_key_for_video, is_unknown_author_key, sanitize_tiktok_handle, AuthorLink,
-};
-use crate::linktree::exports::{
-    build_data_dictionary, render_authors_csv, render_links_csv, render_platform_summary_csv,
-    render_profiles_csv, AuthorExportRow,
-};
-use crate::linktree::{
-    canonicalize_linktree_key, compute_snapshot_diff, models::pseudonymize_diff,
-    pseudonymize_snapshot, LinktreeFetcher, LinktreeProfileSnapshot, CLASSIFIER_VERSION,
-    PARSER_VERSION, RESEARCH_SCHEMA_VERSION,
 };
 use crate::comments::{
     archive_video_comments, CommentFetchOptions, CommentMetricsSnapshot, CommentProvider,
@@ -41,6 +31,15 @@ use crate::downloads::ytdlp::{
 use crate::encoding::ffmpeg::{process_video, EncodingMode, GpuCapabilities};
 use crate::encoding::resources::AdaptivePolicy;
 use crate::encoding::scheduler::{CompressionMetricsSnapshot, CompressionScheduler};
+use crate::linktree::exports::{
+    build_data_dictionary, render_authors_csv, render_links_csv, render_platform_summary_csv,
+    render_profiles_csv, AuthorExportRow,
+};
+use crate::linktree::{
+    canonicalize_linktree_key, compute_snapshot_diff, models::pseudonymize_diff,
+    pseudonymize_snapshot, LinktreeFetcher, LinktreeProfileSnapshot, CLASSIFIER_VERSION,
+    PARSER_VERSION, RESEARCH_SCHEMA_VERSION,
+};
 use crate::storage::{sanitize_path_component, Storage};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -96,7 +95,8 @@ pub fn compute_unified_progress(
         };
     }
 
-    let raw_overall = (video_frac * w_video + comment_frac * w_comment + pack_frac * w_pack) * 100.0;
+    let raw_overall =
+        (video_frac * w_video + comment_frac * w_comment + pack_frac * w_pack) * 100.0;
     let overall = raw_overall
         .max(previous_overall.clamp(0.0, 99.0))
         .clamp(0.0, 99.0);
@@ -273,7 +273,9 @@ impl WorkerHandle {
             gpu_high: config.gpu_high_watermark,
             gpu_critical: config.gpu_critical_watermark,
             monitor_interval: std::time::Duration::from_secs(config.resource_monitor_interval_secs),
-            recovery_interval: std::time::Duration::from_secs(config.resource_recovery_interval_secs),
+            recovery_interval: std::time::Duration::from_secs(
+                config.resource_recovery_interval_secs,
+            ),
         };
         let compression_scheduler = CompressionScheduler::new_with_policy(
             config.max_concurrent_compression,
@@ -430,18 +432,20 @@ impl WorkerHandle {
 
         if let Ok(r) = res {
             if r.rows_affected() > 0 {
-                tracing::info!("recovered {} interrupted job(s) to queued state", r.rows_affected());
+                tracing::info!(
+                    "recovered {} interrupted job(s) to queued state",
+                    r.rows_affected()
+                );
             }
         }
 
         // Videos interrupted while encoding that still have their raw_path on disk
         // revert to 'downloaded' so they skip re-downloading.
-        let enc_rows: Vec<(String, Option<String>)> = sqlx::query_as(
-            "SELECT id, raw_path FROM job_videos WHERE status = 'encoding'",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
+        let enc_rows: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT id, raw_path FROM job_videos WHERE status = 'encoding'")
+                .fetch_all(&self.pool)
+                .await
+                .unwrap_or_default();
 
         for (vid_id, raw_opt) in enc_rows {
             let has_raw = raw_opt
@@ -449,14 +453,12 @@ impl WorkerHandle {
                 .map(|p| std::path::Path::new(p).exists())
                 .unwrap_or(false);
             let next_status = if has_raw { "downloaded" } else { "pending" };
-            let _ = sqlx::query(
-                "UPDATE job_videos SET status = ?, updated_at = ? WHERE id = ?",
-            )
-            .bind(next_status)
-            .bind(&now)
-            .bind(&vid_id)
-            .execute(&self.pool)
-            .await;
+            let _ = sqlx::query("UPDATE job_videos SET status = ?, updated_at = ? WHERE id = ?")
+                .bind(next_status)
+                .bind(&now)
+                .bind(&vid_id)
+                .execute(&self.pool)
+                .await;
         }
 
         // Videos interrupted mid-download revert to pending
@@ -476,11 +478,9 @@ impl WorkerHandle {
         .await;
 
         // Authors interrupted mid-fetch (or mid-Linktree-fetch) revert to pending so profiles resume cleanly
-        let _ = sqlx::query(
-            "UPDATE job_authors SET status = 'pending' WHERE status = 'fetching'",
-        )
-        .execute(&self.pool)
-        .await;
+        let _ = sqlx::query("UPDATE job_authors SET status = 'pending' WHERE status = 'fetching'")
+            .execute(&self.pool)
+            .await;
         let _ = sqlx::query(
             "UPDATE job_authors SET linktree_status = 'pending' WHERE linktree_status = 'fetching'",
         )
@@ -769,8 +769,15 @@ impl WorkerHandle {
         .ok()
         .flatten();
 
-        let Some((user_id, profile_url, profile_username, encoding_mode_str, max_size_opt, include_comments_int, avoid_h265_int)) =
-            job_row
+        let Some((
+            user_id,
+            profile_url,
+            profile_username,
+            encoding_mode_str,
+            max_size_opt,
+            include_comments_int,
+            avoid_h265_int,
+        )) = job_row
         else {
             return;
         };
@@ -934,7 +941,19 @@ impl WorkerHandle {
             .await
             .unwrap_or_default();
 
-        for (row_id, video_id, source_url, title, col_name, folder_name, pos, status, raw_path, comment_status) in existing_work {
+        for (
+            row_id,
+            video_id,
+            source_url,
+            title,
+            col_name,
+            folder_name,
+            pos,
+            status,
+            raw_path,
+            comment_status,
+        ) in existing_work
+        {
             spawned_any_work = true;
             let item = VideoWorkItem {
                 row_id,
@@ -1001,8 +1020,12 @@ impl WorkerHandle {
             }
 
             let disc_sem = Arc::new(Semaphore::new(self.config.max_concurrent_discovery));
-            let mut disc_set: JoinSet<(String, String, String, Result<Vec<crate::downloads::ytdlp::CollectionVideoEntry>, String>)> =
-                JoinSet::new();
+            let mut disc_set: JoinSet<(
+                String,
+                String,
+                String,
+                Result<Vec<crate::downloads::ytdlp::CollectionVideoEntry>, String>,
+            )> = JoinSet::new();
 
             for (jc_id, _cid, name, folder_name, col_url, _is_fav, _pos, _st) in pending_cols {
                 let sem = disc_sem.clone();
@@ -1045,7 +1068,11 @@ impl WorkerHandle {
                 match res {
                     Ok(entries) => {
                         let now = Utc::now().to_rfc3339();
-                        let initial_comment_status = if include_comments { "pending" } else { "skipped" };
+                        let initial_comment_status = if include_comments {
+                            "pending"
+                        } else {
+                            "skipped"
+                        };
                         let mut new_items = Vec::with_capacity(entries.len());
                         for entry in &entries {
                             let vid_row_id = uuid::Uuid::new_v4().to_string();
@@ -1159,7 +1186,11 @@ impl WorkerHandle {
                         }
 
                         let (total_found, _, _) = self.refresh_counts(job_id).await;
-                        let next_status = if spawned_any_work { "downloading" } else { "discovering" };
+                        let next_status = if spawned_any_work {
+                            "downloading"
+                        } else {
+                            "discovering"
+                        };
                         let msg = if include_comments && spawned_any_work {
                             format!(
                                 "Discovered {finished_cols}/{total_cols} collections ({total_found} videos) — downloading videos & fetching comments in parallel..."
@@ -1277,7 +1308,8 @@ impl WorkerHandle {
         {
             Ok(rows) => rows,
             Err(e) => {
-                self.fail_job(job_id, &format!("Database error loading authors: {e}")).await;
+                self.fail_job(job_id, &format!("Database error loading authors: {e}"))
+                    .await;
                 return;
             }
         };
@@ -1396,26 +1428,15 @@ impl WorkerHandle {
                     .as_deref()
                     .and_then(|s| serde_json::from_str(s).ok())
                     .unwrap_or_else(|| {
-                        crate::authors::extract_hashtags(
-                            description.as_deref().unwrap_or(&title),
-                        )
+                        crate::authors::extract_hashtags(description.as_deref().unwrap_or(&title))
                     });
 
-                let raw_author_key = db_author_key
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| {
-                        compute_author_key_for_video(
-                            uploader_id.as_deref(),
-                            uploader.as_deref(),
-                            &vid,
-                        )
-                    });
+                let raw_author_key = db_author_key.filter(|s| !s.is_empty()).unwrap_or_else(|| {
+                    compute_author_key_for_video(uploader_id.as_deref(), uploader.as_deref(), &vid)
+                });
                 // Reconcile `handle:<uname>` onto canonical `id:<uid>` when resolved!
                 let effective_author_key = if let Some(h) = raw_author_key.strip_prefix("handle:") {
-                    id_by_handle
-                        .get(h)
-                        .cloned()
-                        .unwrap_or(raw_author_key)
+                    id_by_handle.get(h).cloned().unwrap_or(raw_author_key)
                 } else {
                     raw_author_key
                 };
@@ -1454,7 +1475,11 @@ impl WorkerHandle {
                         status: c_status,
                         source: c_source,
                         archived_at: c_archived_at,
-                        root_comments: if video_text_comments > 0 || video_replies > 0 { c_roots.max(0) as usize } else { 0 },
+                        root_comments: if video_text_comments > 0 || video_replies > 0 {
+                            c_roots.max(0) as usize
+                        } else {
+                            0
+                        },
                         replies: video_replies,
                         total_text_comments: video_text_comments,
                         media_only_skipped: c_media_skipped.max(0) as usize,
@@ -1490,10 +1515,20 @@ impl WorkerHandle {
                     }
                     *agg.by_collection.entry(name.clone()).or_insert(0) += 1;
                     if let Some(ref pub_ts) = published_at {
-                        if agg.earliest_pub.as_deref().map(|e| pub_ts.as_str() < e).unwrap_or(true) {
+                        if agg
+                            .earliest_pub
+                            .as_deref()
+                            .map(|e| pub_ts.as_str() < e)
+                            .unwrap_or(true)
+                        {
                             agg.earliest_pub = Some(pub_ts.clone());
                         }
-                        if agg.latest_pub.as_deref().map(|l| pub_ts.as_str() > l).unwrap_or(true) {
+                        if agg
+                            .latest_pub
+                            .as_deref()
+                            .map(|l| pub_ts.as_str() > l)
+                            .unwrap_or(true)
+                        {
                             agg.latest_pub = Some(pub_ts.clone());
                         }
                     }
@@ -1593,7 +1628,8 @@ impl WorkerHandle {
         // Group snapshots by `(author_id, canonical_url)` keeping newest first.
         // Separate `latest_successful` from `latest_attempt` so a failed retry (403/timeout)
         // NEVER erases prior valid links or fabricates destructive "all links removed" diffs!
-        let mut lt_by_author_url: BTreeMap<(String, String), Vec<LinktreeProfileSnapshot>> = BTreeMap::new();
+        let mut lt_by_author_url: BTreeMap<(String, String), Vec<LinktreeProfileSnapshot>> =
+            BTreeMap::new();
         for snap in all_lt_snapshots {
             let canon = url::Url::parse(&snap.original_url)
                 .map(|u| canonicalize_linktree_key(&u))
@@ -1610,7 +1646,11 @@ impl WorkerHandle {
         let mut lt_history_flat: Vec<LinktreeProfileSnapshot> = Vec::new();
 
         for mut grp in lt_by_author_url.into_values() {
-            grp.sort_by(|a, b| b.extracted_at.cmp(&a.extracted_at).then_with(|| b.id.cmp(&a.id)));
+            grp.sort_by(|a, b| {
+                b.extracted_at
+                    .cmp(&a.extracted_at)
+                    .then_with(|| b.id.cmp(&a.id))
+            });
             let newest_ok_idx = grp.iter().position(|s| s.status.is_successfully_analyzed());
             if let Some(ok_idx) = newest_ok_idx {
                 let chosen = grp[ok_idx].clone();
@@ -1633,8 +1673,14 @@ impl WorkerHandle {
                 lt_history_flat.push(s);
             }
         }
-        latest_lt_snapshots.sort_by(|a, b| a.author_id.cmp(&b.author_id).then_with(|| a.id.cmp(&b.id)));
-        lt_history_flat.sort_by(|a, b| a.author_id.cmp(&b.author_id).then_with(|| b.extracted_at.cmp(&a.extracted_at)).then_with(|| b.id.cmp(&a.id)));
+        latest_lt_snapshots
+            .sort_by(|a, b| a.author_id.cmp(&b.author_id).then_with(|| a.id.cmp(&b.id)));
+        lt_history_flat.sort_by(|a, b| {
+            a.author_id
+                .cmp(&b.author_id)
+                .then_with(|| b.extracted_at.cmp(&a.extracted_at))
+                .then_with(|| b.id.cmp(&a.id))
+        });
 
         // Write centralized ReplicatedBio author JSON files atomically (.part + sync_all + rename)
         let mut manifest_authors = Vec::new();
@@ -1651,7 +1697,9 @@ impl WorkerHandle {
                 .and_then(|r| serde_json::from_str(&r.links_json).ok())
                 .unwrap_or_default();
             let status_str = db_row.map(|r| r.status.as_str()).unwrap_or("partial");
-            let bio = db_row.and_then(|r| r.bio.clone()).filter(|b| !b.trim().is_empty());
+            let bio = db_row
+                .and_then(|r| r.bio.clone())
+                .filter(|b| !b.trim().is_empty());
             let username = db_row
                 .and_then(|r| r.username.clone())
                 .or_else(|| agg.seed_username.clone());
@@ -1683,7 +1731,9 @@ impl WorkerHandle {
                 .filter(|s| s.author_id == *assigned_id)
                 .collect();
             let has_linktree = !author_lt_latest.is_empty()
-                || links.iter().any(|l| detect_link_aggregator(&l.url) == Some(LinkAggregator::Linktree));
+                || links
+                    .iter()
+                    .any(|l| detect_link_aggregator(&l.url) == Some(LinkAggregator::Linktree));
 
             let author_doc = serde_json::json!({
                 "schema_version": 2,
@@ -1736,12 +1786,20 @@ impl WorkerHandle {
             let bytes = match serde_json::to_vec_pretty(&author_doc) {
                 Ok(b) => b,
                 Err(e) => {
-                    self.fail_job(job_id, &format!("Failed to serialize author snapshot '{assigned_id}': {e}")).await;
+                    self.fail_job(
+                        job_id,
+                        &format!("Failed to serialize author snapshot '{assigned_id}': {e}"),
+                    )
+                    .await;
                     return;
                 }
             };
             if let Err(e) = write_bytes_atomic(&part_author_path, &disk_author_path, &bytes).await {
-                self.fail_job(job_id, &format!("Failed to persist author snapshot '{assigned_id}': {e}")).await;
+                self.fail_job(
+                    job_id,
+                    &format!("Failed to persist author snapshot '{assigned_id}': {e}"),
+                )
+                .await;
                 return;
             }
             authors_to_pack.push(AuthorFileToPack {
@@ -1810,8 +1868,10 @@ impl WorkerHandle {
 
         let research_items: Vec<(&'static str, Vec<u8>)> = tokio::task::spawn_blocking(move || {
             let data_dict = build_data_dictionary();
-            let pseudo_profiles: Vec<serde_json::Value> =
-                latest_lt_snapshots.iter().map(pseudonymize_snapshot).collect();
+            let pseudo_profiles: Vec<serde_json::Value> = latest_lt_snapshots
+                .iter()
+                .map(pseudonymize_snapshot)
+                .collect();
             let pseudo_history: Vec<serde_json::Value> =
                 lt_history_flat.iter().map(pseudonymize_snapshot).collect();
             let pseudo_diffs: Vec<serde_json::Value> =
@@ -1830,10 +1890,22 @@ impl WorkerHandle {
                 "data_dictionary": data_dict,
             });
             vec![
-                ("authors.csv", render_authors_csv(&author_export_rows, true).into_bytes()),
-                ("linktree_profiles.csv", render_profiles_csv(&lt_history_flat, &latest_lt_ids, true).into_bytes()),
-                ("linktree_links.csv", render_links_csv(&latest_lt_snapshots, true).into_bytes()),
-                ("platform_summary.csv", render_platform_summary_csv(&latest_lt_snapshots).into_bytes()),
+                (
+                    "authors.csv",
+                    render_authors_csv(&author_export_rows, true).into_bytes(),
+                ),
+                (
+                    "linktree_profiles.csv",
+                    render_profiles_csv(&lt_history_flat, &latest_lt_ids, true).into_bytes(),
+                ),
+                (
+                    "linktree_links.csv",
+                    render_links_csv(&latest_lt_snapshots, true).into_bytes(),
+                ),
+                (
+                    "platform_summary.csv",
+                    render_platform_summary_csv(&latest_lt_snapshots).into_bytes(),
+                ),
                 (
                     "data_dictionary.json",
                     serde_json::to_vec_pretty(&data_dict).unwrap_or_else(|_| b"{}".to_vec()),
@@ -1850,7 +1922,8 @@ impl WorkerHandle {
             Vec::new()
         });
         if research_items.is_empty() {
-            self.fail_job(job_id, "Failed to generate research exports.").await;
+            self.fail_job(job_id, "Failed to generate research exports.")
+                .await;
             return;
         }
         let research_dir = authors_dir.join("research");
@@ -1859,7 +1932,11 @@ impl WorkerHandle {
             let disk = research_dir.join(fname);
             let part = research_dir.join(format!("{fname}.part"));
             if let Err(e) = write_bytes_atomic(&part, &disk, &bytes).await {
-                self.fail_job(job_id, &format!("Failed to write research artifact '{fname}': {e}")).await;
+                self.fail_job(
+                    job_id,
+                    &format!("Failed to write research artifact '{fname}': {e}"),
+                )
+                .await;
                 return;
             }
             research_to_pack.push(ResearchFileToPack {
@@ -1898,14 +1975,16 @@ impl WorkerHandle {
         let tmp_zip = match self.storage.job_archive_tmp_path(&user_id, job_id) {
             Ok(p) => p,
             Err(e) => {
-                self.fail_job(job_id, &format!("Storage path error: {e}")).await;
+                self.fail_job(job_id, &format!("Storage path error: {e}"))
+                    .await;
                 return;
             }
         };
         let final_zip = match self.storage.job_archive_path(&user_id, job_id) {
             Ok(p) => p,
             Err(e) => {
-                self.fail_job(job_id, &format!("Storage path error: {e}")).await;
+                self.fail_job(job_id, &format!("Storage path error: {e}"))
+                    .await;
                 return;
             }
         };
@@ -1988,8 +2067,9 @@ impl WorkerHandle {
 
         match pack_result {
             Ok(zip_size) => {
-                let has_warnings =
-                    failed_count > 0 || !discovery_errors.is_empty() || partial_or_failed_comments > 0;
+                let has_warnings = failed_count > 0
+                    || !discovery_errors.is_empty()
+                    || partial_or_failed_comments > 0;
                 let final_status = if has_warnings {
                     "completed_with_warnings"
                 } else {
@@ -2060,7 +2140,8 @@ impl WorkerHandle {
                 self.emit(job_id).await;
             }
             Err(e) => {
-                self.fail_job(job_id, &format!("ZIP packaging failed: {e}")).await;
+                self.fail_job(job_id, &format!("ZIP packaging failed: {e}"))
+                    .await;
             }
         }
     }
@@ -2133,7 +2214,15 @@ impl WorkerHandle {
                 let tok = cancel.clone();
                 author_tasks.spawn(async move {
                     worker
-                        .fetch_and_store_author(&user_id_c, &jid, &akey, uid, Some(handle), dname, tok)
+                        .fetch_and_store_author(
+                            &user_id_c,
+                            &jid,
+                            &akey,
+                            uid,
+                            Some(handle),
+                            dname,
+                            tok,
+                        )
                         .await;
                 });
             }
@@ -2378,8 +2467,8 @@ impl WorkerHandle {
         }
 
         let need_video = item.status != "completed" && item.status != "failed";
-        let need_comments = include_comments
-            && matches!(item.comment_status.as_str(), "pending" | "fetching");
+        let need_comments =
+            include_comments && matches!(item.comment_status.as_str(), "pending" | "fetching");
 
         let video_fut = async {
             if need_video {
@@ -2530,13 +2619,33 @@ impl WorkerHandle {
         let raw_path = if item.status == "downloaded" {
             match item.raw_path.as_deref().map(PathBuf::from) {
                 Some(p) if p.exists() => p,
-                _ => match self.download_with_retries(job_id, user_id, item, downloads_dir, format_selector, &cancel).await {
+                _ => match self
+                    .download_with_retries(
+                        job_id,
+                        user_id,
+                        item,
+                        downloads_dir,
+                        format_selector,
+                        &cancel,
+                    )
+                    .await
+                {
                     Some(p) => p,
                     None => return,
                 },
             }
         } else {
-            match self.download_with_retries(job_id, user_id, item, downloads_dir, format_selector, &cancel).await {
+            match self
+                .download_with_retries(
+                    job_id,
+                    user_id,
+                    item,
+                    downloads_dir,
+                    format_selector,
+                    &cancel,
+                )
+                .await
+            {
                 Some(p) => p,
                 None => return,
             }
@@ -2565,7 +2674,10 @@ impl WorkerHandle {
         let relative_path = format!("collections/{}/{output_filename}", item.folder_name);
         let passlog_prefix = downloads_dir.join(format!("passlog-{}", item.row_id));
 
-        let raw_size = tokio::fs::metadata(&raw_path).await.map(|m| m.len()).unwrap_or(0);
+        let raw_size = tokio::fs::metadata(&raw_path)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0);
         let needs_compat = if avoid_h265 {
             match crate::encoding::ffmpeg::probe_media(&self.config.ffprobe_bin, &raw_path).await {
                 Ok(info) => !crate::encoding::ffmpeg::is_browser_compatible_h264(&info),
@@ -2575,7 +2687,9 @@ impl WorkerHandle {
             false
         };
         let needs_compression = !encoding_mode.is_no_compression()
-            || max_size_bytes.map(|limit| raw_size > limit).unwrap_or(false)
+            || max_size_bytes
+                .map(|limit| raw_size > limit)
+                .unwrap_or(false)
             || needs_compat;
 
         let comp_permit = if needs_compression {
@@ -2592,34 +2706,44 @@ impl WorkerHandle {
             return;
         }
 
-        let _ = sqlx::query(
-            "UPDATE job_videos SET status = 'encoding', updated_at = ? WHERE id = ?",
-        )
-        .bind(Utc::now().to_rfc3339())
-        .bind(&item.row_id)
-        .execute(&self.pool)
-        .await;
+        let _ =
+            sqlx::query("UPDATE job_videos SET status = 'encoding', updated_at = ? WHERE id = ?")
+                .bind(Utc::now().to_rfc3339())
+                .bind(&item.row_id)
+                .execute(&self.pool)
+                .await;
 
         let stage_msg = if needs_compat && encoding_mode.is_no_compression() {
-            format!("Converting video from '{}' to H.264 for compatibility...", item.col_name)
+            format!(
+                "Converting video from '{}' to H.264 for compatibility...",
+                item.col_name
+            )
         } else if needs_compression {
-            format!("Compressing video from '{}' ({})...", item.col_name, encoding_mode.as_str())
+            format!(
+                "Compressing video from '{}' ({})...",
+                item.col_name,
+                encoding_mode.as_str()
+            )
         } else {
-            format!("Preserving original streams from '{}' (no compression)...", item.col_name)
+            format!(
+                "Preserving original streams from '{}' (no compression)...",
+                item.col_name
+            )
         };
         self.update_job_status(
             job_id,
-            if needs_compression { "encoding" } else { "downloading" },
+            if needs_compression {
+                "encoding"
+            } else {
+                "downloading"
+            },
             &stage_msg,
             Some(&item.col_name),
             Some(&item.title),
         )
         .await;
 
-        let use_gpu = comp_permit
-            .as_ref()
-            .map(|p| p.prefer_gpu)
-            .unwrap_or(false);
+        let use_gpu = comp_permit.as_ref().map(|p| p.prefer_gpu).unwrap_or(false);
         let enc_start = Instant::now();
         let enc_res = process_video(
             &self.config.ffmpeg_bin,
@@ -2770,7 +2894,9 @@ impl WorkerHandle {
 
             match res {
                 Ok((path, bytes)) => {
-                    self.download_scheduler.record_success(bytes, elapsed_ms).await;
+                    self.download_scheduler
+                        .record_success(bytes, elapsed_ms)
+                        .await;
                     return Some(path);
                 }
                 Err(err) => {
@@ -2911,12 +3037,10 @@ async fn write_bytes_atomic(
         .await
         .map_err(|e| format!("sync part file failed: {e}"))?;
     drop(f);
-    tokio::fs::rename(part_path, final_path)
-        .await
-        .map_err(|e| {
-            let _ = std::fs::remove_file(part_path);
-            format!("atomic rename failed: {e}")
-        })
+    tokio::fs::rename(part_path, final_path).await.map_err(|e| {
+        let _ = std::fs::remove_file(part_path);
+        format!("atomic rename failed: {e}")
+    })
 }
 
 #[cfg(test)]
@@ -2974,7 +3098,8 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_job_kills_running_subprocess() {
-        let root = std::env::temp_dir().join(format!("exit-tiktok-cancel-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("exit-tiktok-cancel-{}", uuid::Uuid::new_v4()));
         let storage = Storage::new(root.clone());
         storage.ensure_base_dirs().await.unwrap();
         let pool = crate::database::init_db(&root.join("database/exit-tiktok.db"))
@@ -2983,11 +3108,13 @@ mod tests {
 
         let now = Utc::now().to_rfc3339();
         let job_id = "cancel-job-1".to_string();
-        sqlx::query("INSERT INTO users (id, login, password_hash, created_at) VALUES ('u1', 'u1', 'h', ?)")
-            .bind(&now)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, login, password_hash, created_at) VALUES ('u1', 'u1', 'h', ?)",
+        )
+        .bind(&now)
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::query(
             "INSERT INTO jobs (id, user_id, profile_url, profile_username, encoding_mode, status, created_at, updated_at) VALUES (?, 'u1', 'https://www.tiktok.com/@u', 'u', 'normal', 'queued', ?, ?)",
         )
@@ -3007,7 +3134,14 @@ mod tests {
 
         let pid_file = root.join("ytdlp.pid");
         let fake_ytdlp = root.join("fake-ytdlp.sh");
-        std::fs::write(&fake_ytdlp, format!("#!/bin/sh\necho $$ > {}\nexec sleep 60\n", pid_file.display())).unwrap();
+        std::fs::write(
+            &fake_ytdlp,
+            format!(
+                "#!/bin/sh\necho $$ > {}\nexec sleep 60\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
         std::fs::set_permissions(&fake_ytdlp, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let mut config = AppConfig::from_env();
@@ -3024,12 +3158,18 @@ mod tests {
         let mut pid = String::new();
         for _ in 0..50 {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            pid = std::fs::read_to_string(&pid_file).unwrap_or_default().trim().to_string();
+            pid = std::fs::read_to_string(&pid_file)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
             if !pid.is_empty() {
                 break;
             }
         }
-        assert!(!pid.is_empty() && process_alive(&pid), "subprocess never started");
+        assert!(
+            !pid.is_empty() && process_alive(&pid),
+            "subprocess never started"
+        );
 
         worker.request_cancel(&job_id).await;
         tokio::time::sleep(Duration::from_secs(2)).await;

@@ -274,13 +274,15 @@ mod tests {
     }
 
     async fn insert_user(pool: &SqlitePool, user_id: &str, login: &str) {
-        sqlx::query("INSERT INTO users (id, login, password_hash, created_at) VALUES (?, ?, 'hash', ?)")
-            .bind(user_id)
-            .bind(login)
-            .bind(Utc::now().to_rfc3339())
-            .execute(pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, login, password_hash, created_at) VALUES (?, ?, 'hash', ?)",
+        )
+        .bind(user_id)
+        .bind(login)
+        .bind(Utc::now().to_rfc3339())
+        .execute(pool)
+        .await
+        .unwrap();
     }
 
     async fn insert_job(
@@ -324,22 +326,34 @@ mod tests {
     async fn create_job_files(storage: &Storage, user_id: &str, job_id: &str) {
         storage.ensure_job_dirs(user_id, job_id).await.unwrap();
         std::fs::write(
-            storage.job_downloads_dir(user_id, job_id).unwrap().join("raw.mp4"),
+            storage
+                .job_downloads_dir(user_id, job_id)
+                .unwrap()
+                .join("raw.mp4"),
             vec![1u8; 500],
         )
         .unwrap();
         std::fs::write(
-            storage.job_processed_dir(user_id, job_id).unwrap().join("video-001.mp4"),
+            storage
+                .job_processed_dir(user_id, job_id)
+                .unwrap()
+                .join("video-001.mp4"),
             vec![2u8; 300],
         )
         .unwrap();
         std::fs::write(
-            storage.job_manifest_dir(user_id, job_id).unwrap().join("manifest.json"),
+            storage
+                .job_manifest_dir(user_id, job_id)
+                .unwrap()
+                .join("manifest.json"),
             b"{}",
         )
         .unwrap();
         std::fs::write(
-            storage.job_comments_dir(user_id, job_id).unwrap().join("7681775125745700118.json"),
+            storage
+                .job_comments_dir(user_id, job_id)
+                .unwrap()
+                .join("7681775125745700118.json"),
             b"{\"comments\":[]}",
         )
         .unwrap();
@@ -362,11 +376,26 @@ mod tests {
             .unwrap()
             .with_timezone(&Utc);
         let expire = compute_expire_at(finished);
-        insert_job(&env.pool, j, u, "completed", Some(finished), Some(expire), true).await;
+        insert_job(
+            &env.pool,
+            j,
+            u,
+            "completed",
+            Some(finished),
+            Some(expire),
+            true,
+        )
+        .await;
         create_job_files(&env.storage, u, j).await;
 
         // 1 second before expiration: MUST be retained
-        let r1 = run_cleanup_once(&env.pool, &env.storage, &metrics, expire - ChronoDuration::seconds(1)).await;
+        let r1 = run_cleanup_once(
+            &env.pool,
+            &env.storage,
+            &metrics,
+            expire - ChronoDuration::seconds(1),
+        )
+        .await;
         assert_eq!(r1.jobs_cleaned, 0);
         assert!(env.storage.job_archive_path(u, j).unwrap().exists());
 
@@ -409,7 +438,11 @@ mod tests {
         let r = run_cleanup_once(&env.pool, &env.storage, &metrics, Utc::now()).await;
         assert_eq!(r.jobs_cleaned, 4);
         for idx in 0..4 {
-            assert!(!env.storage.job_dir(u, &format!("term-{idx}")).unwrap().exists());
+            assert!(!env
+                .storage
+                .job_dir(u, &format!("term-{idx}"))
+                .unwrap()
+                .exists());
         }
     }
 
@@ -422,9 +455,15 @@ mod tests {
 
         // Even if someone mistakenly wrote an old expire_at, non-terminal jobs MUST stay untouched
         let past = Utc::now() - ChronoDuration::days(5);
-        for (idx, st) in ["queued", "discovering", "downloading", "encoding", "packaging"]
-            .iter()
-            .enumerate()
+        for (idx, st) in [
+            "queued",
+            "discovering",
+            "downloading",
+            "encoding",
+            "packaging",
+        ]
+        .iter()
+        .enumerate()
         {
             let jid = format!("active-{idx}");
             insert_job(&env.pool, &jid, u, st, Some(past), Some(past), false).await;
@@ -434,7 +473,11 @@ mod tests {
         let r = run_cleanup_once(&env.pool, &env.storage, &metrics, Utc::now()).await;
         assert_eq!(r.jobs_cleaned, 0);
         for idx in 0..5 {
-            assert!(env.storage.job_dir(u, &format!("active-{idx}")).unwrap().exists());
+            assert!(env
+                .storage
+                .job_dir(u, &format!("active-{idx}"))
+                .unwrap()
+                .exists());
         }
     }
 
@@ -449,8 +492,26 @@ mod tests {
         let future = Utc::now() + ChronoDuration::hours(12);
 
         // User A expired, User B still valid
-        insert_job(&env.pool, "job-a", "user-a", "completed", Some(past), Some(compute_expire_at(past)), true).await;
-        insert_job(&env.pool, "job-b", "user-b", "completed", Some(Utc::now()), Some(future), true).await;
+        insert_job(
+            &env.pool,
+            "job-a",
+            "user-a",
+            "completed",
+            Some(past),
+            Some(compute_expire_at(past)),
+            true,
+        )
+        .await;
+        insert_job(
+            &env.pool,
+            "job-b",
+            "user-b",
+            "completed",
+            Some(Utc::now()),
+            Some(future),
+            true,
+        )
+        .await;
         create_job_files(&env.storage, "user-a", "job-a").await;
         create_job_files(&env.storage, "user-b", "job-b").await;
 
@@ -460,8 +521,16 @@ mod tests {
         assert!(env.storage.job_dir("user-b", "job-b").unwrap().exists());
 
         // Path traversal rejected
-        assert!(env.storage.remove_job_dir_safe("../etc", "job-x").await.is_err());
-        assert!(env.storage.remove_job_dir_safe("user-b", "../../database").await.is_err());
+        assert!(env
+            .storage
+            .remove_job_dir_safe("../etc", "job-x")
+            .await
+            .is_err());
+        assert!(env
+            .storage
+            .remove_job_dir_safe("user-b", "../../database")
+            .await
+            .is_err());
     }
 
     #[cfg(unix)]
@@ -478,12 +547,19 @@ mod tests {
         let outside_file = outside_dir.join("secret.txt");
         std::fs::write(&outside_file, b"keep me").unwrap();
 
-        let link_path = env.storage.job_downloads_dir(u, j).unwrap().join("evil-link");
+        let link_path = env
+            .storage
+            .job_downloads_dir(u, j)
+            .unwrap()
+            .join("evil-link");
         std::os::unix::fs::symlink(&outside_dir, &link_path).unwrap();
 
         let stats = env.storage.remove_job_dir_safe(u, j).await.unwrap();
         assert!(stats.files_removed >= 1);
-        assert!(outside_file.exists(), "target outside job directory must NEVER be deleted");
+        assert!(
+            outside_file.exists(),
+            "target outside job directory must NEVER be deleted"
+        );
     }
 
     #[tokio::test]
@@ -509,7 +585,11 @@ mod tests {
         let metrics = CleanupMetrics::new();
         let r = run_cleanup_once(&pool2, &env.storage, &metrics, Utc::now()).await;
         assert_eq!(r.jobs_cleaned, 0);
-        assert!(env.storage.job_dir("user-bf", "legacy-no-ts").unwrap().exists());
+        assert!(env
+            .storage
+            .job_dir("user-bf", "legacy-no-ts")
+            .unwrap()
+            .exists());
     }
 
     #[tokio::test]
@@ -520,7 +600,16 @@ mod tests {
         let j = "job-part";
         insert_user(&env.pool, u, "part").await;
         let past = Utc::now() - ChronoDuration::seconds(RETENTION_SECONDS + 30);
-        insert_job(&env.pool, j, u, "completed", Some(past), Some(compute_expire_at(past)), true).await;
+        insert_job(
+            &env.pool,
+            j,
+            u,
+            "completed",
+            Some(past),
+            Some(compute_expire_at(past)),
+            true,
+        )
+        .await;
         // Intentionally no files on disk — simulates partial/already-removed directory
         let r = run_cleanup_once(&env.pool, &env.storage, &metrics, Utc::now()).await;
         assert_eq!(r.jobs_cleaned, 1);
@@ -534,7 +623,13 @@ mod tests {
             .with_timezone(&Utc);
         let expire = compute_expire_at(finished);
         assert_eq!(expire.to_rfc3339(), "2026-12-25T14:00:00+00:00");
-        assert!(!is_expired_at(Some(&expire.to_rfc3339()), finished + ChronoDuration::seconds(86_399)));
-        assert!(is_expired_at(Some(&expire.to_rfc3339()), finished + ChronoDuration::seconds(86_400)));
+        assert!(!is_expired_at(
+            Some(&expire.to_rfc3339()),
+            finished + ChronoDuration::seconds(86_399)
+        ));
+        assert!(is_expired_at(
+            Some(&expire.to_rfc3339()),
+            finished + ChronoDuration::seconds(86_400)
+        ));
     }
 }

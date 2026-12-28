@@ -101,7 +101,13 @@ pub async fn import_linktree_handler(
     let is_json = headers
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json"))
+        .map(|s| {
+            s.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("application/json")
+        })
         .unwrap_or(false);
     if !is_json {
         return Err(AppError::BadRequest(
@@ -113,9 +119,7 @@ pub async fn import_linktree_handler(
         .map_err(|_| AppError::BadRequest("Invalid JSON request body.".to_string()))?;
 
     let author_key = req.author_key.trim();
-    if author_key.is_empty()
-        || author_key.len() > 128
-        || author_key.chars().any(|c| c.is_control())
+    if author_key.is_empty() || author_key.len() > 128 || author_key.chars().any(|c| c.is_control())
     {
         return Err(AppError::BadRequest("Invalid author_key.".to_string()));
     }
@@ -125,7 +129,9 @@ pub async fn import_linktree_handler(
         ));
     }
     if req.original_url.len() > MAX_URL_LEN {
-        return Err(AppError::BadRequest("original_url is too long.".to_string()));
+        return Err(AppError::BadRequest(
+            "original_url is too long.".to_string(),
+        ));
     }
     let parsed_url = validate_external_url(&req.original_url)
         .map_err(|_| AppError::BadRequest("Invalid or disallowed Linktree URL.".to_string()))?;
@@ -569,7 +575,10 @@ fn map_link_row(author_id: &str, r: FullLinkRow) -> crate::linktree::LinktreeLin
     }
 }
 
-fn map_snapshot_row(s: FullSnapshotRow, links: Vec<crate::linktree::LinktreeLinkRecord>) -> LinktreeProfileSnapshot {
+fn map_snapshot_row(
+    s: FullSnapshotRow,
+    links: Vec<crate::linktree::LinktreeLinkRecord>,
+) -> LinktreeProfileSnapshot {
     let warnings: Vec<String> = serde_json::from_str(&s.warnings_json).unwrap_or_default();
     let notes: Vec<String> = serde_json::from_str(&s.notes_json).unwrap_or_default();
     let strategies_attempted: Vec<String> =
@@ -663,7 +672,10 @@ async fn load_full_snapshot_scoped(
     .bind(snapshot_id)
     .fetch_all(pool)
     .await?;
-    let links = link_rows.into_iter().map(|r| map_link_row(&aid, r)).collect();
+    let links = link_rows
+        .into_iter()
+        .map(|r| map_link_row(&aid, r))
+        .collect();
     Ok(Some(map_snapshot_row(s, links)))
 }
 
@@ -679,7 +691,10 @@ pub async fn load_snapshots_for_authors(
     }
     let mut snap_rows: Vec<FullSnapshotRow> = Vec::new();
     for chunk in author_keys.chunks(100) {
-        let placeholders = std::iter::repeat("?").take(chunk.len()).collect::<Vec<_>>().join(",");
+        let placeholders = std::iter::repeat("?")
+            .take(chunk.len())
+            .collect::<Vec<_>>()
+            .join(",");
         let sql = format!(
             r#"
             SELECT id, author_id, author_key, original_url, canonical_url, provider,
@@ -719,7 +734,10 @@ pub async fn load_snapshots_for_authors(
     let snap_ids: Vec<String> = snap_rows.iter().map(|s| s.id.clone()).collect();
     let mut links_by_snap: HashMap<String, Vec<FullLinkRow>> = HashMap::new();
     for chunk in snap_ids.chunks(200) {
-        let placeholders = std::iter::repeat("?").take(chunk.len()).collect::<Vec<_>>().join(",");
+        let placeholders = std::iter::repeat("?")
+            .take(chunk.len())
+            .collect::<Vec<_>>()
+            .join(",");
         let sql = format!(
             r#"
             SELECT id, stable_link_key, snapshot_id, title, description, original_url,
@@ -738,7 +756,10 @@ pub async fn load_snapshots_for_authors(
             q = q.bind(sid);
         }
         for lr in q.fetch_all(pool).await? {
-            links_by_snap.entry(lr.snapshot_id.clone()).or_default().push(lr);
+            links_by_snap
+                .entry(lr.snapshot_id.clone())
+                .or_default()
+                .push(lr);
         }
     }
 
@@ -747,7 +768,10 @@ pub async fn load_snapshots_for_authors(
         .map(|s| {
             let aid = s.author_id.as_deref().unwrap_or(&s.author_key).to_string();
             let raw_links = links_by_snap.remove(&s.id).unwrap_or_default();
-            let links = raw_links.into_iter().map(|r| map_link_row(&aid, r)).collect();
+            let links = raw_links
+                .into_iter()
+                .map(|r| map_link_row(&aid, r))
+                .collect();
             map_snapshot_row(s, links)
         })
         .collect();

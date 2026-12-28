@@ -6,7 +6,8 @@
 
 param(
     [string]$Version = "latest",
-    [string]$InstallDir = ".\exit-tiktok"
+    [string]$InstallDir = ".\exit-tiktok",
+    [string]$BaseUrlOverride = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,7 +34,9 @@ if ($osType.Trim().ToLower() -ne "linux") {
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 Push-Location $InstallDir
 try {
-    if ($Version -eq "latest") {
+    if (-not [string]::IsNullOrWhiteSpace($BaseUrlOverride)) {
+        $BaseUrl = $BaseUrlOverride.TrimEnd("/")
+    } elseif ($Version -eq "latest") {
         $BaseUrl = "https://github.com/$Repo/releases/latest/download"
     } else {
         $BaseUrl = "https://github.com/$Repo/releases/download/$Version"

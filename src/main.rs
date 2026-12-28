@@ -51,11 +51,8 @@ async fn main() -> anyhow::Result<()> {
     let pool = database::init_db(&config.db_path()).await?;
     let _ = cleanup_expired_sessions(&pool).await;
 
-    let gpu_caps = encoding::ffmpeg::probe_gpu_encoder(
-        &config.ffmpeg_bin,
-        config.enable_gpu_encoding,
-    )
-    .await;
+    let gpu_caps =
+        encoding::ffmpeg::probe_gpu_encoder(&config.ffmpeg_bin, config.enable_gpu_encoding).await;
     tracing::info!(
         nvenc_available = gpu_caps.nvenc_available,
         encoder = ?gpu_caps.encoder_name,
@@ -69,7 +66,8 @@ async fn main() -> anyhow::Result<()> {
     // 24-hour artifact retention: run one pass at startup to catch jobs that expired while offline,
     // then schedule periodic background cleanup independent of user sessions.
     let retention_metrics = Arc::new(retention::CleanupMetrics::new());
-    let _ = retention::run_cleanup_once(&pool, &storage, &retention_metrics, chrono::Utc::now()).await;
+    let _ =
+        retention::run_cleanup_once(&pool, &storage, &retention_metrics, chrono::Utc::now()).await;
     retention::spawn_cleanup_loop(
         pool.clone(),
         storage.clone(),
@@ -99,11 +97,14 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let index_html = config.frontend_dir.join("index.html");
-    let static_service = ServeDir::new(&config.frontend_dir)
-        .not_found_service(ServeFile::new(index_html));
+    let static_service =
+        ServeDir::new(&config.frontend_dir).not_found_service(ServeFile::new(index_html));
 
     let import_routes = Router::new()
-        .route("/api/linktree/import", post(api::linktree::import_linktree_handler))
+        .route(
+            "/api/linktree/import",
+            post(api::linktree::import_linktree_handler),
+        )
         .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024))
         .layer(RequestBodyLimitLayer::new(4 * 1024 * 1024));
 
@@ -125,10 +126,22 @@ async fn main() -> anyhow::Result<()> {
             "/api/profiles/recent/:id",
             delete(api::recent_profiles::delete_recent_profile_handler),
         )
-        .route("/api/linktree/snapshots", get(api::linktree::list_linktree_snapshots_handler))
-        .route("/api/linktree/metrics", get(api::linktree::get_linktree_metrics_handler))
-        .route("/api/jobs", post(api::jobs::create_job).get(api::jobs::list_jobs))
-        .route("/api/jobs/:id", get(api::jobs::get_job).delete(api::jobs::delete_job))
+        .route(
+            "/api/linktree/snapshots",
+            get(api::linktree::list_linktree_snapshots_handler),
+        )
+        .route(
+            "/api/linktree/metrics",
+            get(api::linktree::get_linktree_metrics_handler),
+        )
+        .route(
+            "/api/jobs",
+            post(api::jobs::create_job).get(api::jobs::list_jobs),
+        )
+        .route(
+            "/api/jobs/:id",
+            get(api::jobs::get_job).delete(api::jobs::delete_job),
+        )
         .route("/api/jobs/:id/events", get(api::jobs::job_events))
         .route("/api/jobs/:id/cancel", post(api::jobs::cancel_job))
         .route("/api/jobs/:id/archive", get(api::jobs::download_archive))

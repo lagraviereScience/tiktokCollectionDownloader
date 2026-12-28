@@ -209,7 +209,9 @@ pub fn verify_origin(headers: &HeaderMap, public_origin: Option<&str>) -> Result
         let Ok(parsed_exp) = url::Url::parse(expected.trim().trim_end_matches('/')) else {
             return Err(AppError::Forbidden);
         };
-        let same_scheme = parsed_origin.scheme().eq_ignore_ascii_case(parsed_exp.scheme());
+        let same_scheme = parsed_origin
+            .scheme()
+            .eq_ignore_ascii_case(parsed_exp.scheme());
         let same_host = parsed_origin
             .host_str()
             .map(|h| h.eq_ignore_ascii_case(parsed_exp.host_str().unwrap_or("")))
