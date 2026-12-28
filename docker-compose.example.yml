@@ -1,0 +1,401 @@
+# Exit TikTok — Generic Documented Reference Docker Compose Configuration
+#
+# Use this file as a reusable template when deploying Exit TikTok in a new
+# environment (Docker Compose CLI or Portainer). It avoids production-specific
+# hostnames, paths, and stack names by using safe defaults and `${VAR:-default}`
+# interpolation.
+#
+# Quick start:
+#   1. Build the local image first (no `build:` directive is used here):
+#        docker build -t exit-tiktok:0.15.1 .
+#   2. Copy/adapt the deployment-specific variables below (or supply them in a
+#      `.env` file / Portainer stack environment panel):
+#        - PUBLIC_ORIGIN      (REQUIRED for HTTPS/CSRF origin pinning)
+#        - DATA_PATH          (host directory mounted to /data; owned by 1000:1000)
+#        - STACK_NAME         (Compose/Portainer stack name)
+#        - EXIT_TIKTOK_IMAGE  (locally built image tag)
+#   3. For CPU-only hosts without NVIDIA drivers/runtime:
+#        - Remove `runtime: nvidia`
+#        - Set `ENABLE_GPU_ENCODING: "false"`
+#        - Remove `NVIDIA_VISIBLE_DEVICES` and `NVIDIA_DRIVER_CAPABILITIES`
+#   4. Start the stack:
+#        docker compose -f docker-compose.example.yml up -d
+#
+# Secrets note:
+#   Exit TikTok stores user accounts and Argon2 password hashes in SQLite under
+#   DATA_DIR (`database/exit-tiktok.db`). No external API keys, database
+#   passwords, or hardcoded secrets are required. Do NOT commit `.env` files or
+#   tokens to Git.
+
+name: ${STACK_NAME:-exit-tiktok}
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  exit-tiktok:
+    image: ${EXIT_TIKTOK_IMAGE:-exit-tiktok:0.15.1}
+    container_name: ${CONTAINER_NAME:-exit-tiktok}
+    pull_policy: never
+    restart: unless-stopped
+    # Remove this line on CPU-only hosts without NVIDIA Container Toolkit.
+    runtime: nvidia
+    user: "1000:1000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      # -----------------------------------------------------------------------
+      # Server, Storage Paths, Security & Reverse Proxy
+      # -----------------------------------------------------------------------
+
+      # [OPTIONAL] TCP host:port the Axum HTTP server binds to inside the
+      # container.
+      # Default: "0.0.0.0:8080". Accepted: valid socket address string.
+      # Dependencies: Must match the container port in `healthcheck` (and your
+      # reverse proxy / `ports:` mapping).
+      # Security: Expose externally only behind a TLS reverse proxy.
+      BIND_ADDR: "${BIND_ADDR:-0.0.0.0:8080}"
+
+      # [OPTIONAL] Base directory inside the container for all persistent
+      # application data: SQLite DB (`database/exit-tiktok.db`), user folders,
+      # downloaded videos, comments, author profiles, and generated ZIPs.
+      # Default: "/data". Accepted: writable absolute directory path.
+      # Dependencies: Must match the container side of the volume mount below.
+      # Security: Ensure UID/GID 1000:1000 owns the host mount directory.
+      DATA_DIR: "${DATA_DIR:-/data}"
+
+      # [OPTIONAL] Directory containing the built Svelte 5 + TypeScript SPA
+      # static assets.
+      # Default: "/app/frontend/dist". Accepted: existing directory path.
+      # Usually left untouched (assets are baked into the Docker image).
+      FRONTEND_DIR: "${FRONTEND_DIR:-/app/frontend/dist}"
+
+      # [OPTIONAL] Directory containing the self-contained offline viewer
+      # bundled into every exported ZIP archive (`index.html`, JS, CSS, assets).
+      # Default: "/app/offline-viewer". Accepted: existing directory path.
+      # Usually left untouched (assets are baked into the Docker image).
+      OFFLINE_VIEWER_DIR: "${OFFLINE_VIEWER_DIR:-/app/offline-viewer}"
+
+      # [OPTIONAL, SECURITY] Sets the `Secure` attribute on the HttpOnly,
+      # SameSite=Lax session cookie. Any value other than "false", "0", or "no"
+      # (case-insensitive) evaluates to true.
+      # Default: "true". Accepted: "true" | "false" (also "1"/"0", "yes"/"no").
+      # Recommendation: Keep "true" for all HTTPS deployments. Set "false" only
+      # for isolated plain-HTTP local testing so browsers send cookies.
+      # Security: Disabling over public HTTP exposes session cookies.
+      COOKIE_SECURE: "${COOKIE_SECURE:-true}"
+
+      # [REQUIRED for production / HTTPS] Canonical public origin (scheme +
+      # host [+ optional port], trailing slash trimmed) enforced on
+      # state-changing API requests by `verify_origin` when an `Origin` header
+      # is present.
+      # Default: unset/empty (skips exact-origin pinning; still rejects
+      # malformed or `null` Origin headers and uses SameSite=Lax cookies).
+      # Accepted: "https://host[:port]" or "http://host[:port]".
+      # Security: Set this to your exact external URL (e.g.,
+      # "https://tiktok.example.com") to prevent cross-origin CSRF requests.
+      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-https://tiktok.example.com}"
+
+      # -----------------------------------------------------------------------
+      # NVIDIA GPU Container Runtime (remove on CPU-only hosts)
+      # -----------------------------------------------------------------------
+
+      # [OPTIONAL, GPU] Host NVIDIA GPUs exposed inside the container. Read by
+      # the NVIDIA Container Runtime, not by the Rust binary.
+      # Accepted: "all", "none", "void", or GPU index/UUID list (e.g., "0").
+      # Dependencies: Requires `runtime: nvidia` and ENABLE_GPU_ENCODING="true"
+      # for hardware `h264_nvenc` video encoding.
+      NVIDIA_VISIBLE_DEVICES: "${NVIDIA_VISIBLE_DEVICES:-all}"
+
+      # [OPTIONAL, GPU] Comma-separated NVIDIA driver capabilities mounted into
+      # the container. Read by the NVIDIA Container Runtime, not by Rust.
+      # Accepted: subset of "compute,video,utility,graphics,display,compat32"
+      # or "all". "video" enables NVENC; "utility" provides `nvidia-smi` for
+      # adaptive GPU load monitoring; "compute" supports CUDA/FFmpeg paths.
+      # Security: Keep minimal ("compute,video,utility") instead of "all".
+      NVIDIA_DRIVER_CAPABILITIES: "${NVIDIA_DRIVER_CAPABILITIES:-compute,video,utility}"
+
+      # -----------------------------------------------------------------------
+      # Global Job, Discovery & Video Download Concurrency
+      # -----------------------------------------------------------------------
+
+      # [OPTIONAL] Maximum download jobs running simultaneously GLOBALLY across
+      # all users.
+      # Default: "4". Accepted: integer 1..=32 (clamped). Unit: jobs.
+      # Performance: Active jobs share the global download, compression,
+      # comment, and author schedulers below.
+      MAX_CONCURRENT_JOBS: "${MAX_CONCURRENT_JOBS:-4}"
+
+      # [OPTIONAL] Maximum TikTok Collections discovered in parallel PER JOB
+      # (NOT global across jobs).
+      # Default: "4". Accepted: integer 1..=8 (clamped). Unit: discoveries/job.
+      # Performance: Total possible concurrent discoveries = active jobs x this
+      # value; higher values risk TikTok rate limiting during discovery.
+      MAX_CONCURRENT_DISCOVERY: "${MAX_CONCURRENT_DISCOVERY:-4}"
+
+      # [OPTIONAL] Maximum concurrent `yt-dlp` video downloads GLOBALLY across
+      # all users and jobs.
+      # Default: "10". Accepted: integer 1..=20 (hard ceiling:
+      # `HARD_MAX_DOWNLOADS = 20`). Unit: concurrent video downloads.
+      # Dependencies: Upper bound for MAX_CONCURRENT_DOWNLOADS_PER_ORIGIN.
+      # Performance: Increases bandwidth, RAM, and disk I/O usage.
+      MAX_CONCURRENT_DOWNLOADS: "${MAX_CONCURRENT_DOWNLOADS:-10}"
+
+      # [OPTIONAL] Maximum concurrent video downloads from the same
+      # origin/domain globally (prevents overwhelming a single origin).
+      # Default: "6". Accepted: integer 1..=MAX_CONCURRENT_DOWNLOADS (clamped).
+      # Unit: concurrent video downloads per origin.
+      MAX_CONCURRENT_DOWNLOADS_PER_ORIGIN: "${MAX_CONCURRENT_DOWNLOADS_PER_ORIGIN:-6}"
+
+      # -----------------------------------------------------------------------
+      # Adaptive Video Compression & System Resource Scheduling
+      # -----------------------------------------------------------------------
+
+      # [OPTIONAL] Maximum concurrent FFmpeg encoding/compression jobs GLOBALLY
+      # across all users and jobs (GPU NVENC + CPU libx264 combined).
+      # Default: "8". Accepted: integer 1..=8 (hard ceiling:
+      # `HARD_MAX_COMPRESSION = 8`). Unit: concurrent compression slots.
+      # Legacy fallback aliases (used only if this variable is unset):
+      # MAX_CONCURRENT_COMPRESSION, MAX_CONCURRENT_FFMPEG.
+      # Dependencies: Must be >= COMPRESSION_MIN_CONCURRENCY. Consumer GPUs
+      # cap simultaneous NVENC sessions; overflow falls back to CPU libx264.
+      # Performance: Directly drives CPU/GPU load and memory consumption.
+      COMPRESSION_MAX_CONCURRENCY: "${COMPRESSION_MAX_CONCURRENCY:-8}"
+
+      # [OPTIONAL] Minimum global compression slots allowed even under
+      # high/critical CPU or GPU pressure. Set "0" to allow temporary pausing
+      # of new encodes when the host is saturated.
+      # Default: "0". Accepted: integer 0..=COMPRESSION_MAX_CONCURRENCY.
+      # Unit: concurrent compression slots.
+      # Recommendation: "0" on shared hosts; "1" to always keep one encode moving.
+      COMPRESSION_MIN_CONCURRENCY: "${COMPRESSION_MIN_CONCURRENCY:-0}"
+
+      # [OPTIONAL] CPU utilization threshold where adaptive compression begins
+      # throttling concurrent encoding slots.
+      # Default: "75". Accepted: float 20.0..=99.0 (clamped). Unit: percent (%).
+      # Dependencies: Lower bound for CPU_CRITICAL_WATERMARK.
+      CPU_HIGH_WATERMARK: "${CPU_HIGH_WATERMARK:-75}"
+
+      # [OPTIONAL] CPU utilization threshold where adaptive compression sheds
+      # slots aggressively down toward COMPRESSION_MIN_CONCURRENCY.
+      # Default: "92". Accepted: float CPU_HIGH_WATERMARK..=100.0 (clamped).
+      # Unit: percent (%).
+      CPU_CRITICAL_WATERMARK: "${CPU_CRITICAL_WATERMARK:-92}"
+
+      # [OPTIONAL] GPU utilization threshold where adaptive compression begins
+      # throttling concurrent encoding slots.
+      # Default: "80". Accepted: float 20.0..=99.0 (clamped). Unit: percent (%).
+      # Dependencies: Requires `nvidia-smi` ("utility" capability) to read GPU
+      # load; lower bound for GPU_CRITICAL_WATERMARK.
+      GPU_HIGH_WATERMARK: "${GPU_HIGH_WATERMARK:-80}"
+
+      # [OPTIONAL] GPU utilization threshold where adaptive compression sheds
+      # slots aggressively down toward COMPRESSION_MIN_CONCURRENCY.
+      # Default: "95". Accepted: float GPU_HIGH_WATERMARK..=100.0 (clamped).
+      # Unit: percent (%).
+      GPU_CRITICAL_WATERMARK: "${GPU_CRITICAL_WATERMARK:-95}"
+
+      # [OPTIONAL] Polling interval for sampling CPU and GPU load.
+      # Default: "5". Accepted: integer 1..=60 (clamped). Unit: seconds.
+      RESOURCE_MONITOR_INTERVAL_SECONDS: "${RESOURCE_MONITOR_INTERVAL_SECONDS:-5}"
+
+      # [OPTIONAL] Cooldown before scaling compression concurrency back up by
+      # one slot after load drops below watermarks (prevents oscillation).
+      # Default: "15". Accepted: integer 3..=300 (clamped). Unit: seconds.
+      RESOURCE_RECOVERY_INTERVAL_SECONDS: "${RESOURCE_RECOVERY_INTERVAL_SECONDS:-15}"
+
+      # -----------------------------------------------------------------------
+      # Video Download Pacing, Retries & yt-dlp Behaviour
+      # -----------------------------------------------------------------------
+
+      # [OPTIONAL] Minimum spacing between starting consecutive video download
+      # requests GLOBALLY across all users and jobs.
+      # Default: "150". Accepted: integer 0..=10000 (clamped).
+      # Unit: milliseconds (ms). (150 ms => max ~6.7 starts/sec.)
+      DOWNLOAD_START_INTERVAL_MS: "${DOWNLOAD_START_INTERVAL_MS:-150}"
+
+      # [OPTIONAL] Initial exponential backoff delay after a transient video
+      # download error (timeout, HTTP 403/429) before retrying.
+      # Default: "2". Accepted: integer 1..=60 (clamped). Unit: seconds.
+      # Dependencies: Lower bound for DOWNLOAD_RETRY_BACKOFF_MAX_SECONDS.
+      DOWNLOAD_RETRY_BACKOFF_BASE_SECONDS: "${DOWNLOAD_RETRY_BACKOFF_BASE_SECONDS:-2}"
+
+      # [OPTIONAL] Maximum exponential backoff delay between video download
+      # retry attempts.
+      # Default: "60". Accepted: integer DOWNLOAD_RETRY_BACKOFF_BASE_SECONDS..=600.
+      # Unit: seconds.
+      DOWNLOAD_RETRY_BACKOFF_MAX_SECONDS: "${DOWNLOAD_RETRY_BACKOFF_MAX_SECONDS:-60}"
+
+      # [OPTIONAL] Maximum retry attempts after a transient video download
+      # failure (0 disables retries; total tries = 1 + value).
+      # Default: "3". Accepted: integer 0..=6 (clamped). Unit: retries.
+      DOWNLOAD_MAX_RETRIES: "${DOWNLOAD_MAX_RETRIES:-3}"
+
+      # [OPTIONAL] Concurrent fragment downloads passed to `yt-dlp` per video.
+      # Default: "1". Accepted: integer 1..=4 (clamped). Unit: fragments/video.
+      # Performance: Peak HTTP streams = MAX_CONCURRENT_DOWNLOADS x this value.
+      YTDLP_CONCURRENT_FRAGMENTS: "${YTDLP_CONCURRENT_FRAGMENTS:-1}"
+
+      # -----------------------------------------------------------------------
+      # Comment Extraction Concurrency, Pacing, Pagination & Retries
+      # -----------------------------------------------------------------------
+
+      # [OPTIONAL] Maximum comment extraction operations allowed concurrently
+      # GLOBALLY across all users and jobs (enforced by both the shared
+      # `CommentScheduler` and `comment_video_sem`).
+      # Default: "4". Accepted: integer 1..=32 (clamped on startup and in
+      # `CommentScheduler::new`). Unit: concurrent videos / API requests.
+      # Recommendation: Start at 4; raise (e.g., 8–20) if HTTP 429 rate limits
+      # stay at zero. Does NOT control comments per page (see COMMENT_PAGE_SIZE).
+      # Dependencies: Outbound HTTP request-start rate is ALSO gated globally
+      # by COMMENT_START_INTERVAL_MS.
+      MAX_CONCURRENT_COMMENTS: "${MAX_CONCURRENT_COMMENTS:-4}"
+
+      # [OPTIONAL] Minimum global gap enforced between starting ANY two
+      # consecutive TikTok comment API HTTP requests (root and reply pages).
+      # Default: "250". Accepted: integer 0..=10000 (clamped).
+      # Unit: milliseconds (ms). (250 ms => hard ceiling of 4 req/sec globally.)
+      # Dependencies: Adaptive throttling adds extra delay on HTTP 429 (+750 ms)
+      # and HTTP 403 (+250 ms), up to 5000 ms, decaying after 15 clean calls.
+      # Performance: Caps total request rate to 1000 / value req/sec regardless
+      # of MAX_CONCURRENT_COMMENTS.
+      COMMENT_START_INTERVAL_MS: "${COMMENT_START_INTERVAL_MS:-250}"
+
+      # [OPTIONAL] Number of comments requested per TikTok comment API page
+      # (both root comments and reply threads).
+      # Default: "50". Accepted: integer 10..=50 (clamped). Unit: comments/page.
+      # Recommendation: Keep "50" to minimize total HTTP requests per video.
+      COMMENT_PAGE_SIZE: "${COMMENT_PAGE_SIZE:-50}"
+
+      # [OPTIONAL] Maximum root-level comment pages fetched per video before
+      # stopping pagination and marking comments as partial.
+      # Default: "500". Accepted: integer 1..=5000 (clamped). Unit: pages/video.
+      # At COMMENT_PAGE_SIZE=50, 500 pages covers up to ~25,000 root comments.
+      COMMENT_MAX_ROOT_PAGES: "${COMMENT_MAX_ROOT_PAGES:-500}"
+
+      # [OPTIONAL] Maximum reply pages fetched per individual root comment
+      # thread before stopping that thread and marking comments as partial.
+      # Default: "100". Accepted: integer 1..=1000 (clamped). Unit: pages/thread.
+      # At COMMENT_PAGE_SIZE=50, 100 pages covers up to ~5,000 replies/thread.
+      COMMENT_MAX_REPLY_PAGES: "${COMMENT_MAX_REPLY_PAGES:-100}"
+
+      # [OPTIONAL] Initial exponential backoff delay after a transient comment
+      # API error (multiplied by 2x for HTTP 429 cooldowns plus random jitter).
+      # Default: "2". Accepted: integer 1..=60 (clamped). Unit: seconds.
+      # Dependencies: Lower bound for COMMENT_RETRY_BACKOFF_MAX_SECONDS.
+      COMMENT_RETRY_BACKOFF_BASE_SECONDS: "${COMMENT_RETRY_BACKOFF_BASE_SECONDS:-2}"
+
+      # [OPTIONAL] Maximum exponential backoff cap for comment API retries and
+      # HTTP 429 global cooldowns.
+      # Default: "60". Accepted: integer COMMENT_RETRY_BACKOFF_BASE_SECONDS..=600.
+      # Unit: seconds.
+      COMMENT_RETRY_BACKOFF_MAX_SECONDS: "${COMMENT_RETRY_BACKOFF_MAX_SECONDS:-60}"
+
+      # [OPTIONAL] Maximum retry attempts per failed comment API HTTP request.
+      # Default: "3". Accepted: integer 0..=6 (clamped). Unit: retries.
+      COMMENT_MAX_RETRIES: "${COMMENT_MAX_RETRIES:-3}"
+
+      # -----------------------------------------------------------------------
+      # Author Profile Extraction Concurrency & Pacing
+      # -----------------------------------------------------------------------
+
+      # [OPTIONAL] Maximum creator author-profile and biography extractions
+      # running concurrently GLOBALLY across all users and jobs.
+      # Default: "3". Accepted: integer 1..=6 (clamped). Unit: concurrent fetches.
+      # Performance: Runs independently of video/comment slots.
+      MAX_CONCURRENT_AUTHORS: "${MAX_CONCURRENT_AUTHORS:-3}"
+
+      # [OPTIONAL] Minimum delay before starting each author-profile fetch.
+      # Default: "300". Accepted: integer 0..=5000 (clamped).
+      # Unit: milliseconds (ms). Set "0" to disable pacing delay.
+      AUTHOR_START_INTERVAL_MS: "${AUTHOR_START_INTERVAL_MS:-300}"
+
+      # -----------------------------------------------------------------------
+      # Encoding Hardware, Sessions, Retention, UI History & Logging
+      # -----------------------------------------------------------------------
+
+      # [OPTIONAL, GPU] Enables startup probing and runtime use of NVIDIA NVENC
+      # (`h264_nvenc`) for video encoding. Any value other than "false", "0",
+      # or "no" (case-insensitive) evaluates to true.
+      # Default: "true". Accepted: "true" | "false" (also "1"/"0", "yes"/"no").
+      # Behaviour: Falls back automatically to CPU `libx264` if unavailable or
+      # if GPU encoding fails. Set "false" on CPU-only hosts.
+      ENABLE_GPU_ENCODING: "${ENABLE_GPU_ENCODING:-true}"
+
+      # [OPTIONAL, SECURITY] Lifetime of authenticated session tokens/cookies.
+      # Default: "30". Accepted: integer 1..=365 (out-of-range silently falls
+      # back to 30). Unit: days.
+      # Expired sessions are purged hourly by the backend.
+      SESSION_TTL_DAYS: "${SESSION_TTL_DAYS:-30}"
+
+      # [OPTIONAL] Interval between automatic background passes of the 24-hour
+      # job artifact retention cleanup task (a pass also runs at startup).
+      # Default: "600". Accepted: integer 60..=3600 (out-of-range silently
+      # falls back to 600). Unit: seconds. (600 s = 10 minutes.)
+      # Note: Retention itself is fixed at 24 hours (86,400 s) after completion.
+      RETENTION_CLEANUP_INTERVAL_SECS: "${RETENTION_CLEANUP_INTERVAL_SECS:-600}"
+
+      # [OPTIONAL] Maximum recently used TikTok profile URLs remembered per
+      # user for the discovery autocomplete combobox.
+      # Default: "20". Accepted: integer 1..=100 (clamped). Unit: profiles/user.
+      MAX_RECENT_PROFILES: "${MAX_RECENT_PROFILES:-20}"
+
+      # [OPTIONAL] Tracing log filter (`tracing_subscriber::EnvFilter`).
+      # Default: "exit_tiktok=info,tower_http=info".
+      # Accepted: EnvFilter syntax (error, warn, info, debug, trace).
+      # Performance/Security: Avoid "trace" in production.
+      RUST_LOG: "${RUST_LOG:-exit_tiktok=info,tower_http=info}"
+
+      # -----------------------------------------------------------------------
+      # External Media Tool Binary Paths (Dockerfile defaults shown)
+      # -----------------------------------------------------------------------
+
+      # [OPTIONAL] Executable path or name for `yt-dlp`.
+      # App code default: "yt-dlp". Dockerfile ENV: "/usr/local/bin/yt-dlp".
+      YTDLP_BIN: "${YTDLP_BIN:-/usr/local/bin/yt-dlp}"
+
+      # [OPTIONAL] Executable path or name for `ffmpeg`.
+      # App code default: "ffmpeg". Dockerfile ENV: "/usr/bin/ffmpeg".
+      FFMPEG_BIN: "${FFMPEG_BIN:-/usr/bin/ffmpeg}"
+
+      # [OPTIONAL] Executable path or name for `ffprobe`.
+      # App code default: "ffprobe". Dockerfile ENV: "/usr/bin/ffprobe".
+      FFPROBE_BIN: "${FFPROBE_BIN:-/usr/bin/ffprobe}"
+    volumes:
+      # [REQUIRED] Host directory mapped to DATA_DIR (must be owned by 1000:1000).
+      - ${DATA_PATH:-./data}:/data
+    networks:
+      - traefik_public
+    # For standalone local testing without Traefik, uncomment `ports:` below,
+    # remove `networks: [traefik_public]` and `labels:`, and set
+    # COOKIE_SECURE=false + PUBLIC_ORIGIN=http://localhost:8080.
+    # ports:
+    #   - "127.0.0.1:8080:8080"
+    mem_limit: 4g
+    cpus: 8.0
+    stop_grace_period: 30s
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=traefik_public"
+      - "traefik.http.routers.exit-tiktok.rule=Host(`${PUBLIC_DOMAIN:-tiktok.example.com}`)"
+      - "traefik.http.routers.exit-tiktok.entrypoints=websecure"
+      - "traefik.http.routers.exit-tiktok.tls.certresolver=${TRAEFIK_CERTRESOLVER:-myresolver}"
+      - "traefik.http.routers.exit-tiktok.service=exit-tiktok"
+      - "traefik.http.services.exit-tiktok.loadbalancer.server.port=8080"
+
+networks:
+  traefik_public:
+    external: true
+    name: ${TRAEFIK_NETWORK:-traefik_public}

@@ -46,7 +46,7 @@ Mandatory stack implemented:
   - Completely self-contained zero-network viewer bundled into every ZIP (`index.html`, `README.txt`, `assets/css/app.css`, `assets/js/app.js`).
   - File System Access API (`showDirectoryPicker`) + `webkitdirectory` fallback, dark/light themes, Collection grid, searchable/sortable table, vertical TikTok-style player (wheel scroll, mobile touch swipe, keyboard controls, `URL.revokeObjectURL` cleanup).
 - **Infrastructure & Docs**:
-  - `Dockerfile`, `docker-compose.yml`, `README.md`, `docs/ARCHITECTURE.md`, `docs/ENCODING.md`, `docs/USER_GUIDE.md`.
+  - `Dockerfile`, `docker-compose.yml` (documented production stack), `docker-compose.example.yml` (generic documented reference template), `README.md`, `docs/ARCHITECTURE.md`, `docs/ENCODING.md`, `docs/USER_GUIDE.md`.
 
 ## E. Technical architecture
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). No headless Chromium is required. Container runs non-root (`1000:1000`), `cap_drop: [ALL]`, `no-new-privileges:true`, persistent `/data` bind mount.
@@ -165,7 +165,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 ## K. Deployment status
 - Dockerfile: Exists (`Dockerfile`)
 - Local image: Built (`exit-tiktok:0.15.1`, `e15804e7ed88`, `721MB`; rollback `exit-tiktok:0.15.0` / `a979ab083789`)
-- Compose file: Exists (`docker-compose.yml`, `pull_policy: never`, no `build:` directive)
+- Compose file: Exists (`docker-compose.yml`, `pull_policy: never`, no `build:` directive, all 40 env vars documented and mirrored into Portainer stack `211`; generic reusable template in `docker-compose.example.yml` documenting all 43 env vars including `YTDLP_BIN`, `FFMPEG_BIN`, `FFPROBE_BIN`)
 - Portainer stack: Created (`211`, name `media_tiktok_exittiktok`, endpoint `6`; migrated from deleted stack `209` / `exit-tiktok`)
 - Traefik: Configured via labels on existing `traefik_public` network (Traefik stack `7` modified 2026-12-23: ACME challenge type only)
 - Health: `Up (healthy)` on `127.0.0.1:8080/api/health`
