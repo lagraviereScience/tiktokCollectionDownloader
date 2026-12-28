@@ -25,7 +25,11 @@ updates:
           - patch
     ignore:
       # Major migrations tracked in GitHub Issues (must be migrated deliberately)
+      - dependency-name: argon2
+        update-types: ["version-update:semver-major"]
       - dependency-name: axum
+        update-types: ["version-update:semver-major"]
+      - dependency-name: axum-extra
         update-types: ["version-update:semver-major"]
       - dependency-name: rand
         update-types: ["version-update:semver-major"]

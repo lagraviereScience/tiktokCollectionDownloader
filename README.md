@@ -21,8 +21,8 @@ All dependencies (Rust backend, Svelte frontend, `yt-dlp`, `ffmpeg`, `ffprobe`) 
 
 ## Requirements
 
-- **Host OS:** Linux (x86_64) or Windows 10/11 (x86_64) with WSL2 + Docker Desktop.
-- **Container OS:** Linux containers (`linux/amd64`). *There is no native Windows binary; Windows runs the Linux container via Docker Desktop + WSL2.*
+- **Host OS:** Linux (x86_64 or arm64) or Windows 10/11 (x86_64) with WSL2 + Docker Desktop.
+- **Container OS:** Linux containers (`linux/amd64` and `linux/arm64` — multi-arch manifest built and tested natively on GitHub Actions). *There is no native Windows binary; Windows runs the Linux container via Docker Desktop + WSL2.*
 - **Software:** Docker Engine + Compose plugin (Linux) or Docker Desktop (Windows).
 - **Resources:** 2+ GB RAM recommended (`mem_limit: 4g` default) and sufficient disk space for temporary archives.
 
@@ -133,7 +133,7 @@ Key settings:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `EXIT_TIKTOK_VERSION` | `0.16.2` | GHCR image version tag to pull |
+| `EXIT_TIKTOK_VERSION` | `0.16.3` | GHCR image version tag to pull |
 | `BIND_HOST` / `HOST_PORT` | `127.0.0.1` / `8080` | Localhost-only binding by default |
 | `COOKIE_SECURE` | `false` (`compose.yaml`) / `true` (HTTPS) | Set `true` behind HTTPS |
 | `PUBLIC_ORIGIN` | `http://localhost:8080` | Exact URL users visit (CSRF protection) |

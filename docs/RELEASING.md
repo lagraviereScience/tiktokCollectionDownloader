@@ -45,8 +45,8 @@ Published tags for a stable release tag `vX.Y.Z`:
 - `sha-<shortsha>` (exact Git commit)
 
 Supported architectures:
-- **`linux/amd64`**: Built, smoke-tested, and published.
-- **`linux/arm64`**: Not yet published (requires native ARM64 validation before enabling).
+- **`linux/amd64`** (`ubuntu-latest`): Built, smoke-tested natively, and published.
+- **`linux/arm64`** (`ubuntu-24.04-arm`): Built, smoke-tested natively, and published in the same multi-arch GHCR manifest list.
 
 ## 4. How to Cut a Release
 
