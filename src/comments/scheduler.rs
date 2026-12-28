@@ -169,7 +169,7 @@ impl CommentScheduler {
         backoff_max_secs: u64,
         max_retries: u32,
     ) -> Self {
-        let clamped_global = max_global.clamp(1, 8);
+        let clamped_global = max_global.clamp(1, 32);
         let inner = Arc::new(CommentSchedulerInner {
             max_global: clamped_global,
             base_interval_ms,
@@ -406,7 +406,7 @@ mod tests {
     #[tokio::test]
     async fn clamps_concurrency_and_throttles_on_429() {
         let sched = CommentScheduler::new(99, 0, 1, 2, 2);
-        assert_eq!(sched.snapshot().await.configured_max_concurrency, 8);
+        assert_eq!(sched.snapshot().await.configured_max_concurrency, 32);
         sched
             .record_request_error(&CommentError::new(
                 CommentErrorKind::RateLimited,
@@ -414,7 +414,50 @@ mod tests {
             ))
             .await;
         let snap = sched.snapshot().await;
-        assert_eq!(snap.effective_max_concurrency, 4);
+        assert_eq!(snap.effective_max_concurrency, 16);
         assert_eq!(snap.http_429_count, 1);
+    }
+
+    #[tokio::test]
+    async fn allows_20_concurrent_permits_and_caps_global_limit() {
+        let sched = CommentScheduler::new(20, 0, 1, 2, 2);
+        let cancel = CancellationToken::new();
+        let mut permits = Vec::with_capacity(20);
+
+        for i in 0..20 {
+            let user = format!("user-{}", i % 3);
+            let permit = tokio::time::timeout(
+                Duration::from_secs(2),
+                sched.acquire(&user, &cancel),
+            )
+            .await
+            .expect("acquire should not time out within global limit")
+            .expect("permit should be granted");
+            permits.push(permit);
+        }
+
+        let snap = sched.snapshot().await;
+        assert_eq!(snap.configured_max_concurrency, 20);
+        assert_eq!(snap.effective_max_concurrency, 20);
+        assert_eq!(snap.active_requests, 20);
+
+        // A 21st request across any user must wait until a slot is released.
+        let sched_21 = sched.clone();
+        let cancel_21 = cancel.clone();
+        let waiter = tokio::spawn(async move { sched_21.acquire("user-overflow", &cancel_21).await });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(!waiter.is_finished(), "21st permit must block while 20 are active");
+        assert_eq!(sched.snapshot().await.queued_requests, 1);
+
+        // Releasing one permit allows the 21st to proceed without exceeding 20 active.
+        drop(permits.pop());
+        let p21 = tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("21st waiter should complete once a slot frees")
+            .expect("waiter task should succeed")
+            .expect("21st permit should be granted");
+        assert_eq!(sched.snapshot().await.active_requests, 20);
+        drop(p21);
+        drop(permits);
     }
 }

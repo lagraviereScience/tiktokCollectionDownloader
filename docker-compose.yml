@@ -2,7 +2,7 @@
 # Uses a locally built Docker image (never builds or pulls in Portainer).
 # Persistent data lives outside the repository at /home/mrjay/Desktop/apps/tiktokCollectionDownloader.
 
-name: exit-tiktok
+name: media_tiktok_exittiktok
 
 x-logging: &default-logging
   driver: json-file
@@ -12,7 +12,7 @@ x-logging: &default-logging
 
 services:
   exit-tiktok:
-    image: exit-tiktok:0.15.0
+    image: exit-tiktok:0.15.1
     container_name: exit-tiktok
     pull_policy: never
     restart: unless-stopped
@@ -48,7 +48,7 @@ services:
       DOWNLOAD_RETRY_BACKOFF_MAX_SECONDS: "60"
       DOWNLOAD_MAX_RETRIES: "3"
       YTDLP_CONCURRENT_FRAGMENTS: "1"
-      MAX_CONCURRENT_COMMENTS: "4"
+      MAX_CONCURRENT_COMMENTS: "20"
       COMMENT_START_INTERVAL_MS: "250"
       COMMENT_PAGE_SIZE: "50"
       COMMENT_MAX_ROOT_PAGES: "500"

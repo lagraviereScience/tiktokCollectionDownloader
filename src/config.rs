@@ -116,7 +116,7 @@ impl AppConfig {
         let ytdlp_concurrent_fragments =
             parse_clamped_u64("YTDLP_CONCURRENT_FRAGMENTS", 1, 1, 4) as u32;
         let max_concurrent_comments =
-            parse_clamped_usize("MAX_CONCURRENT_COMMENTS", 4, 1, 8);
+            parse_clamped_usize("MAX_CONCURRENT_COMMENTS", 4, 1, 32);
         let comment_start_interval_ms =
             parse_clamped_u64("COMMENT_START_INTERVAL_MS", 250, 0, 10_000);
         let comment_page_size =

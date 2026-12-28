@@ -9,15 +9,15 @@ Mandatory stack implemented:
 - Offline viewer: Self-contained HTML/CSS/JS inside every ZIP (zero external network calls)
 - Downloading: `yt-dlp` 2026.12.12 with `curl_cffi` impersonation (`tiktok:collection` extractor)
 - Media processing: `ffmpeg` + `ffprobe` (5.1.9 in container)
-- Deployment: Multi-stage Docker image (`exit-tiktok:0.15.0`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `209`, existing Traefik (`https://tiktok.kouskous.stream`)
+- Deployment: Multi-stage Docker image (`exit-tiktok:0.15.1`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `211` (`media_tiktok_exittiktok`, migrated from `209`/`exit-tiktok`), existing Traefik (`https://tiktok.kouskous.stream`)
 
 ## B. Current project status
-- Overall status: Deployed & live (`exit-tiktok:0.15.0` healthy)
+- Overall status: Deployed & live (`exit-tiktok:0.15.1` healthy)
 - Current phase: v0.15.0 comprehensive quality, maturity, security, PSL, research-integrity, and production-polish release deployed and verified live
 - Main frontend: Unchanged from `0.10.0` (WCAG 2.2 AA hardened, `impeccable detect` returns `[]`)
 - Backend: Fixed all 4 CRITICAL and 12 HIGH findings from independent `rust-reviewer` + `security-reviewer` audits: live Rust `reqwest` Linktree verification (`200 OK`), full Mozilla PSL (`psl = "2"`), nonced `rekey_snapshot()`, bounded LRU+TTL singleflight cache with working conditional GET/`304`, parser completeness truthfulness + memory-amplification caps, `not_found` status, single-fetch Linktree dedup, `job_authors.linktree_status` crash recovery, batched SQLite loader, `handle:`→`id:` alias reconciliation, formula-safe CRLF exports + honest pseudonymization, hardened `POST /api/linktree/import` (CSRF/auth/rate-limit before JSON parse, 4 MiB route cap, `spawn_blocking`), CSP+HSTS headers, symlink/Windows/bidi ZIP safety; `69/69` release unit tests passing
 - Offline application: Strict offline CSP (`default-src 'none'; script-src 'self'; connect-src 'none'`) with extracted `theme.js`, cross-archive `window.ExitTikTokLinktree` reset, `blocked_ssrf` anchor guard in ReplicatedBio, `Map` prototype safety, creator-level co-occurrence & primary-link position stats, small-sample notices (`n < 10`), formula-safe CRLF exports, verified via Node benchmarks (`10,000` authors in `146 ms` stats / `434 ms` CSV) and Firefox `153.9.0esr` (`file://`)
-- Docker deployment: Built locally (`exit-tiktok:0.15.0`, `a979ab083789`, `721MB`), rollback image `exit-tiktok:0.14.0` (`56a178769e14`, `719MB`), deployed via Portainer stack `209` (`27d829026c94`), `impeccable doctor` reports `No drift found. Every artifact matches what this version reads.`
+- Docker deployment: Built locally (`exit-tiktok:0.15.1`, `e15804e7ed88`, `721MB`), rollback image `exit-tiktok:0.15.0` (`a979ab083789`, `721MB`), deployed via Portainer stack `211` (`media_tiktok_exittiktok`, container `95a91e790611`)
 
 ## C. Repository information
 - Repository location: `/home/mrjay/Desktop/apps/myrepo/tiktokCollectionDownloader`
@@ -68,13 +68,13 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 | Test area | Status | Details |
 |---|---|---|
 | Backend compilation | Passed | `cargo build --release` in Docker builder stage |
-| Backend unit tests | Passed | 69/69 passed via `cargo test --release` in Docker (`exit-tiktok:0.15.0`) |
+| Backend unit tests | Passed | 70/70 passed via `cargo test --release` in Docker (`exit-tiktok:0.15.1`, includes 20-permit global `CommentScheduler` cap test) |
 | Frontend build | Passed | `npm run build` in `node:22-alpine` |
 | Encoding tests | Passed | Unit tests + live FFmpeg portrait test (`normal` & `aggressive`) |
 | Download integration | Partial | Live discovery of 14 Collections verified via API & `yt-dlp --flat-playlist`; full multi-video ZIP download job not yet executed end-to-end |
 | Offline app | Partial | Static audit confirmed zero external URLs; interactive browser `file://` walkthrough not yet run |
 | Security checks | Passed | SSRF blocked (`400`), short password rejected (`400`), 6-char simple password accepted (`201`), HTTP-only cookie verified, `cap_drop: ALL`, non-root user `1000:1000` |
-| Docker build | Passed | `exit-tiktok:0.15.0` (`a979ab083789`, `721MB`); rollback `exit-tiktok:0.14.0` (`56a178769e14`, `719MB`) |
+| Docker build | Passed | `exit-tiktok:0.15.1` (`e15804e7ed88`, `721MB`); rollback `exit-tiktok:0.15.0` (`a979ab083789`, `721MB`) |
 | Portainer deployment | Passed | Stack `209` (`exit-tiktok`), container `Up (healthy)`, `/api/health` returns `{"database":true,"service":"exit-tiktok","status":"ok"}` |
 
 ## J. Known bugs and blockers
@@ -132,7 +132,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
   - **Existing production data preserved**: archive `bab1ea69-e8f2-4956-acde-3297ea946f70` (`44/44` videos, `23,145` text comments, `archive_ready: 1`) untouched.
 - **0.6.0 shipped (2026-12-27)**:
   - **Research & provider decision**: Official TikTok Research API requires academic approval & caps at 1,000 comments/video; Business API v1.3 only accesses owned creator videos; `yt-dlp` lacks TikTok comments (#4012/#5037); Playwright-based wrappers add heavy complexity. Probed public web endpoints (`/api/comment/list/` and `/api/comment/list/reply/`) and verified plain unauthenticated HTTP returns `200 OK` with `status_code: 0`, nested `reply_id`/`reply_to_reply_id`, pagination, likes, timestamps, and pin flags (zero cookies/login/Chromium).
-  - **Modular backend (`src/comments/`)**: `mod.rs` (`CommentProvider` trait), `models.rs`, `filtering.rs` (text-only retention, media-only omitted), `normalization.rs` (dedup, UTC RFC3339, nested replies, orphan promotion), `pagination.rs` (repeated-cursor guards, int/bool `has_more`, configurable page caps `COMMENT_MAX_ROOT_PAGES=500`, `COMMENT_MAX_REPLY_PAGES=100`), `scheduler.rs` (bounded global `CommentScheduler`, default `4`, clamped `1..=8`, HTTP 429 cooldown), `public_web.rs`, `storage.rs` (atomic `.part` → rename under `users/<uid>/jobs/<jid>/comments/<vid>.json`), and `service.rs` (strict failure isolation).
+  - **Modular backend (`src/comments/`)**: `mod.rs` (`CommentProvider` trait), `models.rs`, `filtering.rs` (text-only retention, media-only omitted), `normalization.rs` (dedup, UTC RFC3339, nested replies, orphan promotion), `pagination.rs` (repeated-cursor guards, int/bool `has_more`, configurable page caps `COMMENT_MAX_ROOT_PAGES=500`, `COMMENT_MAX_REPLY_PAGES=100`), `scheduler.rs` (bounded global `CommentScheduler`, default `4`, clamped `1..=32`, production `20`, HTTP 429 cooldown), `public_web.rs`, `storage.rs` (atomic `.part` → rename under `users/<uid>/jobs/<jid>/comments/<vid>.json`), and `service.rs` (strict failure isolation).
   - **Database, worker, retention & ZIP**: Additive migration on `jobs` & `job_videos`; concurrent video download/encode + comment extraction via `tokio::join!`; crash recovery resets `comment_status = 'fetching'` → `'pending'`; `schema_version: 2` manifest + deflated `comments/<video_id>.json`; 24-hour retention automatically removes `comments/` with videos & ZIP.
   - **Offline viewer (`offline-viewer/`)**: TikTok-inspired desktop right side panel + mobile expandable bottom sheet (`C` shortcut), CSS initials avatars, XSS-safe `textContent` rendering, collapsible replies, local search, incremental 50-comment pagination, 25-video LRU cache, backward compatible with `schema_version: 1`, zero external URLs.
   - **Main frontend (`frontend/src/`)**: Default-enabled `Archive text comments and replies` option in `ArchiveWizard.svelte`, live comment pipeline & totals in `JobProgress.svelte`, comment counts in `JobHistory.svelte`, updated `HelpView.svelte`.
@@ -164,9 +164,9 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 
 ## K. Deployment status
 - Dockerfile: Exists (`Dockerfile`)
-- Local image: Built (`exit-tiktok:0.15.0`, `a979ab083789`, `721MB`; rollback `exit-tiktok:0.14.0` / `56a178769e14`)
+- Local image: Built (`exit-tiktok:0.15.1`, `e15804e7ed88`, `721MB`; rollback `exit-tiktok:0.15.0` / `a979ab083789`)
 - Compose file: Exists (`docker-compose.yml`, `pull_policy: never`, no `build:` directive)
-- Portainer stack: Created (`209`, name `exit-tiktok`, endpoint `6`)
+- Portainer stack: Created (`211`, name `media_tiktok_exittiktok`, endpoint `6`; migrated from deleted stack `209` / `exit-tiktok`)
 - Traefik: Configured via labels on existing `traefik_public` network (Traefik stack `7` modified 2026-12-23: ACME challenge type only)
 - Health: `Up (healthy)` on `127.0.0.1:8080/api/health`
 - HTTPS: Valid Let's Encrypt certificate, expires 2027-03-23, renewed automatically by Traefik
