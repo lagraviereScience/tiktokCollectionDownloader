@@ -36,6 +36,23 @@ replies are stored under `comments/<video_id>.json` (for external tools) and
 `comments/<video_id>.js` (for lazy, zero-fetch local script loading inside
 LocalApp). Image/GIF/sticker attachments and avatars are omitted.
 
+Authors & ReplicatedBio:
+Click any creator name anywhere in LocalApp (Collections video table, video
+player metadata bar, Authors tab, or Your Statistics) to open their locally
+archived ReplicatedBio profile, including biography text, profile URL, public
+links, expanded Linktree/link-aggregator links (when accessible), snapshot
+timestamp, and their archived videos. Author snapshots live in
+`authors/<author_id>.json` and `authors/<author_id>.js`.
+
+Your Statistics:
+Open the "Your Statistics" tab to explore Overview KPIs, publication timeline
+charts (Year/Month/Week/Day/Hour), author rankings & Author × Collection
+heatmap, Collection storage comparisons, locally inferred multilingual themes,
+hashtags & co-occurrence pairs, keywords, duration/orientation/codec insights,
+and a filtered drilldown video list. Everything runs 100% offline.
+
 Privacy:
 All files remain strictly local on your machine. This viewer performs zero
-network requests and contains no external links or trackers.
+network requests and contains no external links or trackers (aside from
+explicit outbound links to TikTok profiles and public bio links that you
+choose to click).

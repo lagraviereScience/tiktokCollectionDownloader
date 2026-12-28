@@ -35,6 +35,11 @@
       </div>
 
       <div class="topbar-actions">
+        <nav id="primaryNav" class="primary-nav hidden" aria-label="Archive sections">
+          <button id="navCollectionsBtn" class="nav-tab-btn" type="button" aria-current="page">Collections</button>
+          <button id="navAuthorsBtn" class="nav-tab-btn" type="button">Authors</button>
+          <button id="navStatsBtn" class="nav-tab-btn" type="button">Your Statistics</button>
+        </nav>
         <div class="menu-wrap">
           <button
             id="archiveMenuBtn"
@@ -179,6 +184,15 @@
           <p id="emptyTableState" class="empty-state hidden" role="status" aria-live="polite">No videos match your filter.</p>
         </div>
       </section>
+
+      <!-- View 5: Authors Directory -->
+      <section id="authorsView" class="hidden"></section>
+
+      <!-- View 6: ReplicatedBio Author Profile -->
+      <section id="authorView" class="hidden"></section>
+
+      <!-- View 7: Your Statistics Dashboard -->
+      <section id="statsView" class="hidden"></section>
     </main>
 
     <!-- View 4: Dedicated Vertical Video Player Overlay -->
@@ -335,6 +349,8 @@
     </div>
 
     <script src="./archive-index.js"></script>
+    <script src="assets/js/authors.js"></script>
+    <script src="assets/js/stats.js"></script>
     <script src="assets/js/app.js"></script>
   </body>
 </html>

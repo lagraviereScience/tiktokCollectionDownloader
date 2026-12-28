@@ -53,6 +53,23 @@ On container startup, `recover_interrupted_jobs()` resets any job in `discoverin
 - Videos interrupted mid-`fetching` comments revert to `pending`.
 - Completed videos remain `completed` so work is never duplicated.
 
+## Author Profile Archiving, ReplicatedBio & Your Statistics (`v0.12.0`)
+- **Modular SSRF-safe extractor (`src/authors/`)**:
+  - `mod.rs`: `AuthorProfileSnapshot`, `AuthorLink`, `compute_author_key()` (prefers numeric TikTok user ID `id:<uid>`, falls back to `handle:<lowercase>`, else `unknown`), and Unicode `extract_hashtags()`.
+  - `ssrf.rs`: blocks loopback, private, link-local, CGNAT, multicast, metadata hostnames/IPs, validates DNS results and every manual redirect hop (max 5 redirects, 12s timeout, 2 MiB body cap).
+  - `links.rs`: preserves `bioLink.link` and bio URLs, detects and expands `linktr.ee`, `beacons.ai`, `bio.site`, and `*.carrd.co` (capped at 2 aggregator pages per author); preserves the original link even on `403`/network failure.
+  - `extractor.rs`: parses `__UNIVERSAL_DATA_FOR_REHYDRATION__` (`webapp.user-detail.userInfo.user`), merges conservatively over `yt-dlp` seed metadata, classifies `complete`/`partial`/`private`/`unavailable`/`failed`.
+- **Database & worker deduplication (`src/database.rs`, `src/downloads/worker.rs`)**:
+  - `job_authors` table (`UNIQUE(job_id, author_key)`, `ON DELETE CASCADE`) + additive metadata columns on `jobs` (`authors_total`, `authors_complete`, `authors_failed`) and `job_videos` (`description`, `uploader_id`, `uploader_display_name`, `author_key`, `published_at`, `published_at_precision`, `hashtags_json`).
+  - Each unique author is fetched **once** per job via bounded `author_sem` (`MAX_CONCURRENT_AUTHORS=3`, `AUTHOR_START_INTERVAL_MS=300`), concurrently with video downloads and comments. Never overwrites a non-empty `bio` or `links_json` with empty values; never fails video downloads on profile/Linktree errors; crash recovery reverts `fetching` → `pending`.
+- **Archive layout (`src/archives/zip_builder.rs`)**:
+  - `ArchiveManifest` bumped to `schema_version: 3` (`authors_included`, `authors[]`, enriched video metadata); `ArchiveIndex` bumped to `schemaVersion: 2` (`authors[]`, `statisticsPath`, `statisticsScriptPath`).
+  - Emits centralized `authors/<author_id>.json` + lazy classic-script `authors/<author_id>.js` and `statistics/summary.{json,js}`. `validate_archive_zip()` verifies all author and statistics entries before atomic publish. All author workspaces live under `jobs/<job_id>/authors/` and are cleaned automatically by the 24-hour retention policy.
+- **LocalApp (`offline-viewer/assets/js/{authors,stats,app}.js`)**:
+  - Classic `<script>` loading, zero ES modules, zero external CDNs/fonts/charting libraries, strict `textContent` / safe DOM rendering, backward-compatible with `schemaVersion: 1` archives.
+  - Single reusable `ExitTikTokAuthorsUI.createAuthorLink()` helper ensures every displayed creator name (video table, video player bar, Authors directory, Statistics charts/tables/heatmap, drilldown) opens **ReplicatedBio**.
+  - `Your Statistics` pairs pure-SVG interactive charts with sortable/filterable/paginated tables across 7 sections, clearly distinguishing publication dates from unknown save dates and labeling inferred themes.
+
 ## Automatic LocalApp Archive Discovery (`v0.11.0`)
 - **Why classic `<script>` instead of `fetch()` or directory enumeration**: Browsers block runtime directory enumeration and `fetch('./manifest.json')` under `file://` opaque origins. Because Exit TikTok knows every Collection, video, and comment path when building the ZIP, it emits a classic static bootstrap script alongside `manifest.json`.
 - **Generated `archive-index.js` (`src/archives/zip_builder.rs`)**:

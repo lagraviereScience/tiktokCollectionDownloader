@@ -160,6 +160,31 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         CREATE INDEX IF NOT EXISTS idx_recent_profiles_user_used
             ON user_recent_profiles(user_id, last_used_at DESC);
         "#,
+        r#"
+        CREATE TABLE IF NOT EXISTS job_authors (
+            id TEXT PRIMARY KEY,
+            job_id TEXT NOT NULL,
+            author_key TEXT NOT NULL,
+            tiktok_user_id TEXT,
+            username TEXT,
+            display_name TEXT,
+            bio TEXT,
+            profile_url TEXT,
+            verified INTEGER,
+            is_private INTEGER NOT NULL DEFAULT 0,
+            links_json TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'pending',
+            source TEXT,
+            error_message TEXT,
+            archived_at TEXT,
+            profile_last_checked_at TEXT,
+            UNIQUE(job_id, author_key),
+            FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
+        );
+        "#,
+        r#"
+        CREATE INDEX IF NOT EXISTS idx_job_authors_job ON job_authors(job_id, status);
+        "#,
     ];
 
     for sql in stmts {
@@ -226,6 +251,18 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     add_column_if_missing(pool, "job_videos", "comment_pages_retrieved", "INTEGER NOT NULL DEFAULT 0").await?;
     add_column_if_missing(pool, "job_videos", "comment_error", "TEXT").await?;
     add_column_if_missing(pool, "job_videos", "comment_archived_at", "TEXT").await?;
+
+    // Additive author-profile and publication-date metadata for ReplicatedBio & Your Statistics
+    add_column_if_missing(pool, "jobs", "authors_total", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(pool, "jobs", "authors_complete", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(pool, "jobs", "authors_failed", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(pool, "job_videos", "description", "TEXT").await?;
+    add_column_if_missing(pool, "job_videos", "uploader_id", "TEXT").await?;
+    add_column_if_missing(pool, "job_videos", "uploader_display_name", "TEXT").await?;
+    add_column_if_missing(pool, "job_videos", "author_key", "TEXT").await?;
+    add_column_if_missing(pool, "job_videos", "published_at", "TEXT").await?;
+    add_column_if_missing(pool, "job_videos", "published_at_precision", "TEXT").await?;
+    add_column_if_missing(pool, "job_videos", "hashtags_json", "TEXT").await?;
 
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_jobs_artifacts_expire ON jobs(artifacts_expire_at);",

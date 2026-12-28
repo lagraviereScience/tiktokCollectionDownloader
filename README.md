@@ -13,6 +13,8 @@ Self-hosted web application that lets users archive selected public TikTok Colle
 - **Built-in Help & Free Software credits** — top-right **Help** guide and footer **This Was Made Possible With Free Software** page with verified official project links and licenses.
 - **Streaming ZIP archives** — per-Collection folders, sanitized unique filenames, `manifest.json`, and HTTP Range-capable downloads (`206 Partial Content`).
 - **Text comments & replies archiving (enabled by default)** — preserves publicly accessible text comments and nested replies from arbitrary public TikTok videos alongside the videos using a modular pure-Rust `CommentProvider` (`src/comments/`), bounded global `CommentScheduler`, cursor pagination, text-only filtering (omitting image/GIF/sticker attachments and profile pictures), atomic `comments/<video_id>.json` storage, and strict failure isolation so comment errors never fail video downloads.
+- **Author profile archiving & ReplicatedBio (`v0.12.0`)** — extracts each unique creator's public TikTok profile once per archive (deduplicated by numeric TikTok user ID or normalized handle via bounded SSRF-safe HTTP), storing biography text, profile URL, public links, and expanded Linktree/Beacons/Bio.site/Carrd links inside centralized `authors/<author_id>.json` and lazy classic `authors/<author_id>.js` scripts without ever failing video downloads on profile/Linktree errors. Clicking any creator name anywhere in LocalApp opens their offline **ReplicatedBio** view.
+- **Your Statistics dashboard inside LocalApp (`v0.12.0`)** — explores archived Collections completely offline across 7 sections (**Overview**, **Timeline & Activity**, **Authors & Accounts** with Author × Collection heatmap matrix, **Collections**, **Themes & Topics** transparently inferred locally, **Hashtags & Keywords** with co-occurrence pairs, and **Content & Storage Insights**), pairing interactive pure-SVG charts with sortable/filterable/paginated tables, global filters, and drilldown playback.
 - **Fully offline viewer inside every ZIP (automatic zero-click startup)** — extract the ZIP and double-click `index.html`: LocalApp loads `./archive-index.js` directly (no folder picker, no drag-and-drop, no server, no internet) and streams videos directly via relative `<video src="./collections/...">` paths with zero file copying or full-file memory buffering. Comments lazy-load via classic `./comments/<video_id>.js` scripts (`./comments/<video_id>.json` and `manifest.json` are preserved for interoperability). An optional top-right **Menu** (**Open another archive...**, **About this archive**, **Help**) preserves folder selection and drag-and-drop for switching archives or opening older ZIPs.
 
 ## Stack
@@ -39,7 +41,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` mounted at
 
 ```bash
 # Build local production image (runs Rust unit tests in builder stage)
-docker build -t exit-tiktok:0.11.0 .
+docker build -t exit-tiktok:0.12.0 .
 
 # Deploy via Portainer using docker-compose.yml (pull_policy: never, no build directive)
 ```

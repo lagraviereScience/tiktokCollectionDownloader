@@ -1,6 +1,7 @@
 mod api;
 mod archives;
 mod auth;
+mod authors;
 mod comments;
 mod config;
 mod database;

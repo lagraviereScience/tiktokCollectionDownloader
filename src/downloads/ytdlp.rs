@@ -12,7 +12,13 @@ pub struct CollectionVideoEntry {
     pub video_id: String,
     pub source_url: String,
     pub title: String,
+    pub description: Option<String>,
     pub uploader: Option<String>,
+    pub uploader_id: Option<String>,
+    pub display_name: Option<String>,
+    pub published_at: Option<String>,
+    pub published_at_precision: Option<String>,
+    pub hashtags: Vec<String>,
     pub duration_secs: Option<f64>,
     pub position: i64,
 }
@@ -165,17 +171,40 @@ pub async fn enumerate_collection_videos(
         if validate_video_url(&source_url).is_err() {
             continue;
         }
+        let description = val
+            .get("description")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let title = val
             .get("title")
-            .or_else(|| val.get("description"))
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
+            .or_else(|| description.clone())
             .unwrap_or_else(|| format!("video-{video_id}"));
         let uploader = val
             .get("uploader")
             .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(|s| s.to_string());
+        let uploader_id = val
+            .get("uploader_id")
+            .and_then(|v| v.as_str().map(ToString::to_string).or_else(|| v.as_u64().map(|n| n.to_string())))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let display_name = val
+            .get("channel")
+            .or_else(|| val.get("creator"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let (published_at, published_at_precision) = parse_publication_date(&val);
+        let hashtags = crate::authors::extract_hashtags(
+            description.as_deref().unwrap_or(&title),
+        );
         let duration_secs = val.get("duration").and_then(|v| v.as_f64());
         let position = val
             .get("playlist_index")
@@ -186,13 +215,35 @@ pub async fn enumerate_collection_videos(
             video_id,
             source_url,
             title,
+            description,
             uploader,
+            uploader_id,
+            display_name,
+            published_at,
+            published_at_precision,
+            hashtags,
             duration_secs,
             position,
         });
     }
 
     Ok(entries)
+}
+
+/// Extract publication timestamp faithfully without inventing time-of-day for date-only inputs.
+pub fn parse_publication_date(val: &Value) -> (Option<String>, Option<String>) {
+    if let Some(ts) = val.get("timestamp").and_then(|v| v.as_i64()) {
+        if let Some(dt) = chrono::DateTime::from_timestamp(ts, 0) {
+            return (Some(dt.to_rfc3339()), Some("timestamp".to_string()));
+        }
+    }
+    if let Some(d) = val.get("upload_date").and_then(|v| v.as_str()).map(str::trim) {
+        if d.len() == 8 && d.chars().all(|c| c.is_ascii_digit()) {
+            let formatted = format!("{}-{}-{}", &d[0..4], &d[4..6], &d[6..8]);
+            return (Some(formatted), Some("date".to_string()));
+        }
+    }
+    (None, Some("unknown".to_string()))
 }
 
 /// Choose the best yt-dlp format selector for the requested encoding mode and H.265 preference.

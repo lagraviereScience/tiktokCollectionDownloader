@@ -9,25 +9,25 @@ Mandatory stack implemented:
 - Offline viewer: Self-contained HTML/CSS/JS inside every ZIP (zero external network calls)
 - Downloading: `yt-dlp` 2026.12.12 with `curl_cffi` impersonation (`tiktok:collection` extractor)
 - Media processing: `ffmpeg` + `ffprobe` (5.1.9 in container)
-- Deployment: Multi-stage Docker image (`exit-tiktok:0.11.0`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `209`, existing Traefik (`https://tiktok.kouskous.stream`)
+- Deployment: Multi-stage Docker image (`exit-tiktok:0.12.0`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `209`, existing Traefik (`https://tiktok.kouskous.stream`)
 
 ## B. Current project status
-- Overall status: Deployed & live (`exit-tiktok:0.11.0` healthy)
-- Current phase: v0.11.0 automatic zero-click LocalApp loading (`archive-index.js`, lazy classic-script `comments/<video_id>.js`, direct relative `<video src>` playback, optional top-right **Menu**, legacy fallback) deployed and verified live (including real Mozilla Firefox 153.9.0esr `file://` screenshot tests)
+- Overall status: Deployed & live (`exit-tiktok:0.12.0` healthy)
+- Current phase: v0.12.0 Author Profile Archiving, **ReplicatedBio**, and **Your Statistics** offline dashboard deployed and verified live (including real Mozilla Firefox 153.9.0esr `file://` screenshot tests across dark & light themes)
 - Main frontend: Unchanged from `0.10.0` (WCAG 2.2 AA hardened, `impeccable detect` returns `[]`)
-- Backend: Updated (`src/archives/zip_builder.rs`); 50/50 release unit tests passing
-- Offline application: Loads `./archive-index.js` automatically on boot (no folder picker, no drag-and-drop, no server, no copying), plays videos directly via relative paths, lazy-loads comments via classic `./comments/<video_id>.js`, keeps `manifest.json` and `comments/*.json` for interoperability, synchronous `<head>` theme init fixes light-mode flash, verified zero external URLs
-- Docker deployment: Built locally (`exit-tiktok:0.11.0`, `8a96f165c1a4`, `716.1MB`), deployed via Portainer (stack `209`), container healthy with RTX 4060 Ti NVENC active
+- Backend: Added modular SSRF-safe `src/authors/` (`mod.rs`, `ssrf.rs`, `links.rs`, `extractor.rs`), `job_authors` table + additive `jobs`/`job_videos` columns, deduplicated author extraction in `worker.rs`, `ArchiveManifest` `schema_version: 3`, `ArchiveIndex` `schemaVersion: 2`, `statistics/summary.{json,js}`; `56/56` release unit tests passing
+- Offline application: Loads `./archive-index.js` (`schemaVersion: 1` & `2`) automatically on boot; adds **Authors** directory, **ReplicatedBio** profile view (single reusable `ExitTikTokAuthorsUI.createAuthorLink()` helper everywhere), and **Your Statistics** (7 sections pairing interactive pure-SVG charts + sortable/filterable/paginated tables + Author × Collection heatmap matrix + shared global filters + drilldown playback); verified zero external CDNs/fonts/libraries and `impeccable detect` → `[]`
+- Docker deployment: Built locally (`exit-tiktok:0.12.0`, `6cca524ae957`, `717MB`), deployed via Portainer (stack `209`), container `9538146ce8c8` `Up (healthy)` with RTX 4060 Ti NVENC active
 
 ## C. Repository information
 - Repository location: `/home/mrjay/Desktop/apps/myrepo/tiktokCollectionDownloader`
 - Current branch: `main`
 - Remote: `origin` (`git@github.com:lagraviereScience/tiktokCollectionDownloader.git`)
 - Base commit: `d211a67` (`Initial commit`)
-- Previous commits: `8e0dd0b` (`0.10.0`), `ac75d42` (`0.9.0`), `ba61b69` (`0.8.0`), `fec8dd9`, `a5e9169` (`0.7.0`), `e72952b` (`0.6.0`), `a045ac5` (`0.5.0`), `c4b96c9` (`0.4.0`), `0a3aaf0` (`0.3.1`), `659a095` (`0.3.0`), `11402b3` (`0.2.1`)
+- Previous commits: `7ede78b` (`0.11.0`), `8e0dd0b` (`0.10.0`), `ac75d42` (`0.9.0`), `ba61b69` (`0.8.0`), `fec8dd9`, `a5e9169` (`0.7.0`), `e72952b` (`0.6.0`), `a045ac5` (`0.5.0`), `c4b96c9` (`0.4.0`), `0a3aaf0` (`0.3.1`), `659a095` (`0.3.0`), `11402b3` (`0.2.1`)
 - Latest pushed commit on `origin/main`: synchronized via permanent `~/.ssh/config` `Host github.com` block
 - Git identity: `JL <noneOfYa@business>` (preserved)
-- Working tree: Clean after committing v0.11.0 changes
+- Working tree: Clean after committing v0.12.0 changes
 
 ## D. Completed work
 - **Backend (`src/`)**:
@@ -68,16 +68,22 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 | Test area | Status | Details |
 |---|---|---|
 | Backend compilation | Passed | `cargo build --release` in Docker builder stage |
-| Backend unit tests | Passed | 50/50 passed via `cargo test --release` in Docker (`exit-tiktok:0.11.0`) |
+| Backend unit tests | Passed | 56/56 passed via `cargo test --release` in Docker (`exit-tiktok:0.12.0`) |
 | Frontend build | Passed | `npm run build` in `node:22-alpine` |
 | Encoding tests | Passed | Unit tests + live FFmpeg portrait test (`normal` & `aggressive`) |
 | Download integration | Partial | Live discovery of 14 Collections verified via API & `yt-dlp --flat-playlist`; full multi-video ZIP download job not yet executed end-to-end |
 | Offline app | Partial | Static audit confirmed zero external URLs; interactive browser `file://` walkthrough not yet run |
 | Security checks | Passed | SSRF blocked (`400`), short password rejected (`400`), 6-char simple password accepted (`201`), HTTP-only cookie verified, `cap_drop: ALL`, non-root user `1000:1000` |
-| Docker build | Passed | `exit-tiktok:0.11.0` (`8a96f165c1a4`, `716.1MB`) |
+| Docker build | Passed | `exit-tiktok:0.12.0` (`6cca524ae957`, `717MB`) |
 | Portainer deployment | Passed | Stack `209` (`exit-tiktok`), container `Up (healthy)`, `/api/health` returns `{"database":true,"service":"exit-tiktok","status":"ok"}` |
 
 ## J. Known bugs and blockers
+- **0.12.0 shipped (2026-12-28)**:
+  - **Author profile archiving (`src/authors/`, `src/downloads/ytdlp.rs`, `src/database.rs`, `src/downloads/worker.rs`)**: modular SSRF-safe extractor (`mod.rs`, `ssrf.rs`, `links.rs`, `extractor.rs`), expands `linktr.ee`/`beacons.ai`/`bio.site`/`*.carrd.co` (capped at 2 aggregator pages/author; preserves original link on 403/network errors), deduplicates per archive via numeric `tiktok_user_id` (`id:<uid>`) or `handle:<lowercase>`, fetches each unique author once per job (`MAX_CONCURRENT_AUTHORS=3`, `AUTHOR_START_INTERVAL_MS=300`), preserves non-empty `bio`/`links_json`, never fails video downloads on profile errors, crash-recovers `fetching` → `pending`.
+  - **Centralized archive artifacts (`src/archives/zip_builder.rs`)**: `ArchiveManifest` `schema_version: 3`, `ArchiveIndex` `schemaVersion: 2`, emits `authors/<id>.{json,js}` and `statistics/summary.{json,js}`, validated atomically in `validate_archive_zip()`. All files under `jobs/<job_id>/authors/` are automatically removed by the 24-hour retention policy.
+  - **ReplicatedBio & Your Statistics (`offline-viewer/assets/js/{authors,stats,app}.js`, `index.html`, `assets/css/app.css`)**: single reusable `ExitTikTokAuthorsUI.createAuthorLink()` helper on every displayed author name; Authors directory; ReplicatedBio view (verified badge, snapshot date, multi-line bio with safe DOM linkification, grouped links, archive KPIs, clickable Collection chips, author's videos table); Your Statistics dashboard (7 sections pairing interactive pure-SVG charts + sortable/filterable/paginated tables, Author × Collection heatmap matrix, transparent rule-based multilingual inferred themes, honest publication-vs-save-date notice, multilingual stop-word keyword extraction, hashtag co-occurrence, global filters, drilldown playback). Backward compatible with `schemaVersion: 1` archives.
+  - **Verification**: `56/56` release unit tests, `node --check` on all 3 offline JS files, zero external URLs/CDNs/libraries, `impeccable detect --json --changed` → `[]`, real Mozilla Firefox 153.9.0esr `file://` screenshots inspected across dark & light themes (caught and fixed `heatmap-row-head` `document.createElement` arg, desktop `.table-controls` wrap, and singular/plural note). Live container `9538146ce8c8` verified healthy with RTX 4060 Ti NVENC and SQLite `job_authors` migration complete.
+  - **Known limitations**: Linktree returns HTTP 403 to plain HTTP clients without Chrome TLS impersonation (original URL is preserved honestly with `unavailable` status); TikTok does not expose bookmark/save timestamps (Timeline uses publication dates only and reports missing dates explicitly); Chrome/Chromium/Edge interactive `file://` checks unavailable on this headless Linux host.
 - **0.11.0 shipped (2026-12-27)**:
   - **Automatic LocalApp loading via `archive-index.js` (`src/archives/zip_builder.rs`)**: every new ZIP emits `archive-index.js` (`window.ExitTikTokArchive = ...;`) derived from `ArchiveManifest` with strictly relative `./collections/...` paths, unique ID checks, safe path checks (rejecting leading `/`, `\`, `\0`, `..`, `:`), and `escape_json_for_js()` escaping `</`, `<!--`, `\u{2028}`, `\u{2029}`.
   - **Lazy classic-script comments (`comments/<video_id>.js`)**: emitted alongside preserved `comments/<video_id>.json` so LocalApp lazy-loads comments on demand under `file://` without `fetch()` or CORS issues, caching up to 25 videos and deleting the temporary global reference + `<script>` node after load.

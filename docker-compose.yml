@@ -12,7 +12,7 @@ x-logging: &default-logging
 
 services:
   exit-tiktok:
-    image: exit-tiktok:0.11.0
+    image: exit-tiktok:0.12.0
     container_name: exit-tiktok
     pull_policy: never
     restart: unless-stopped
@@ -56,6 +56,8 @@ services:
       COMMENT_RETRY_BACKOFF_BASE_SECONDS: "2"
       COMMENT_RETRY_BACKOFF_MAX_SECONDS: "60"
       COMMENT_MAX_RETRIES: "3"
+      MAX_CONCURRENT_AUTHORS: "3"
+      AUTHOR_START_INTERVAL_MS: "300"
       ENABLE_GPU_ENCODING: "true"
       SESSION_TTL_DAYS: "30"
       RETENTION_CLEANUP_INTERVAL_SECS: "600"

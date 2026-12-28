@@ -17,12 +17,33 @@ pub struct ArchiveManifest {
     pub max_video_size_bytes: Option<u64>,
     pub avoid_h265: bool,
     pub comments_included: bool,
+    pub authors_included: bool,
     pub total_collections: usize,
     pub total_videos: usize,
+    pub total_authors: usize,
+    pub authors_complete: usize,
+    pub authors_failed: usize,
     pub failed_videos: usize,
     pub total_text_comments: usize,
     pub total_replies: usize,
+    pub authors: Vec<ManifestAuthorSummary>,
     pub collections: Vec<ManifestCollection>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ManifestAuthorSummary {
+    pub id: String,
+    pub tiktok_user_id: Option<String>,
+    pub username: Option<String>,
+    pub display_name: Option<String>,
+    pub profile_path: String,
+    pub profile_url: Option<String>,
+    pub verified: Option<bool>,
+    pub status: String,
+    pub has_bio: bool,
+    pub link_count: usize,
+    pub archived_video_count: usize,
+    pub collection_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -60,7 +81,17 @@ pub struct ManifestVideo {
     pub filename: String,
     pub relative_path: String,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub uploader: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_at_precision: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hashtags: Vec<String>,
     pub position: i64,
     pub duration_secs: Option<f64>,
     pub resolution: Option<String>,
@@ -84,6 +115,47 @@ pub struct CommentFileToPack {
     pub disk_path: PathBuf,
 }
 
+pub struct AuthorFileToPack {
+    pub author_id: String,
+    pub archive_path: String,
+    pub disk_path: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveIndexAuthor {
+    pub id: String,
+    pub tiktok_user_id: Option<String>,
+    pub username: Option<String>,
+    pub display_name: Option<String>,
+    pub profile_path: String,
+    pub profile_script_path: String,
+    pub profile_url: Option<String>,
+    pub verified: Option<bool>,
+    pub status: String,
+    pub has_bio: bool,
+    pub link_count: usize,
+    pub video_count: usize,
+    pub collection_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveStatsSummary {
+    pub schema_version: u32,
+    pub generated_at: String,
+    pub total_collections: usize,
+    pub total_videos: usize,
+    pub total_authors: usize,
+    pub unknown_author_videos: usize,
+    pub missing_date_videos: usize,
+    pub total_size_bytes: u64,
+    pub total_duration_secs: f64,
+    pub total_text_comments: usize,
+    pub total_replies: usize,
+    pub top_hashtags: Vec<(String, usize)>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveIndex {
@@ -97,11 +169,18 @@ pub struct ArchiveIndex {
     pub max_video_size_bytes: Option<u64>,
     pub avoid_h265: bool,
     pub comments_included: bool,
+    pub authors_included: bool,
     pub total_collections: usize,
     pub total_videos: usize,
+    pub total_authors: usize,
+    pub authors_complete: usize,
+    pub authors_failed: usize,
     pub failed_videos: usize,
     pub total_text_comments: usize,
     pub total_replies: usize,
+    pub statistics_path: String,
+    pub statistics_script_path: String,
+    pub authors: Vec<ArchiveIndexAuthor>,
     pub collections: Vec<ArchiveIndexCollection>,
 }
 
@@ -140,7 +219,12 @@ pub struct ArchiveIndexVideo {
     pub filename: String,
     pub path: String,
     pub title: String,
+    pub description: Option<String>,
     pub uploader: Option<String>,
+    pub author_id: Option<String>,
+    pub published_at: Option<String>,
+    pub published_at_precision: Option<String>,
+    pub hashtags: Vec<String>,
     pub position: i64,
     pub duration: Option<f64>,
     pub width: Option<u32>,
@@ -242,7 +326,12 @@ pub fn build_archive_index(
                 filename: v.filename.clone(),
                 path: to_dot_relative(&v.relative_path),
                 title: v.title.clone(),
+                description: v.description.clone(),
                 uploader: v.uploader.clone(),
+                author_id: v.author_id.clone(),
+                published_at: v.published_at.clone(),
+                published_at_precision: v.published_at_precision.clone(),
+                hashtags: v.hashtags.clone(),
                 position: v.position,
                 duration: v.duration_secs,
                 width,
@@ -274,8 +363,30 @@ pub fn build_archive_index(
         format!("@{} — Exit TikTok Archive", manifest.profile_username.trim())
     };
 
+    let mut authors = Vec::with_capacity(manifest.authors.len());
+    for a in &manifest.authors {
+        if !is_safe_archive_path(&a.profile_path) {
+            return Err(format!("Unsafe author profile path: '{}'", a.profile_path));
+        }
+        authors.push(ArchiveIndexAuthor {
+            id: a.id.clone(),
+            tiktok_user_id: a.tiktok_user_id.clone(),
+            username: a.username.clone(),
+            display_name: a.display_name.clone(),
+            profile_path: to_dot_relative(&a.profile_path),
+            profile_script_path: to_dot_relative(&comment_script_path_for(&a.profile_path)),
+            profile_url: a.profile_url.clone(),
+            verified: a.verified,
+            status: a.status.clone(),
+            has_bio: a.has_bio,
+            link_count: a.link_count,
+            video_count: a.archived_video_count,
+            collection_count: a.collection_count,
+        });
+    }
+
     Ok(ArchiveIndex {
-        schema_version: 1,
+        schema_version: 2,
         manifest_schema_version: manifest.schema_version,
         archive_name,
         generated_at: manifest.generated_at.clone(),
@@ -285,13 +396,86 @@ pub fn build_archive_index(
         max_video_size_bytes: manifest.max_video_size_bytes,
         avoid_h265: manifest.avoid_h265,
         comments_included: manifest.comments_included,
+        authors_included: manifest.authors_included,
         total_collections: collections.len(),
         total_videos: seen_vid_ids.len(),
+        total_authors: authors.len(),
+        authors_complete: manifest.authors_complete,
+        authors_failed: manifest.authors_failed,
         failed_videos: manifest.failed_videos,
         total_text_comments: manifest.total_text_comments,
         total_replies: manifest.total_replies,
+        statistics_path: "./statistics/summary.json".to_string(),
+        statistics_script_path: "./statistics/summary.js".to_string(),
+        authors,
         collections,
     })
+}
+
+pub fn build_stats_summary(manifest: &ArchiveManifest) -> ArchiveStatsSummary {
+    let mut total_size_bytes = 0u64;
+    let mut total_duration_secs = 0.0f64;
+    let mut unknown_author_videos = 0usize;
+    let mut missing_date_videos = 0usize;
+    let mut tag_counts: std::collections::HashMap<String, (String, usize)> = std::collections::HashMap::new();
+
+    for c in &manifest.collections {
+        for v in &c.videos {
+            total_size_bytes += v.file_size_bytes;
+            if let Some(d) = v.duration_secs {
+                if d.is_finite() && d > 0.0 {
+                    total_duration_secs += d;
+                }
+            }
+            if v.author_id.as_deref().map(|s| s.is_empty() || s == "unknown").unwrap_or(true) {
+                unknown_author_videos += 1;
+            }
+            if v.published_at.as_deref().map(str::is_empty).unwrap_or(true) {
+                missing_date_videos += 1;
+            }
+            for tag in &v.hashtags {
+                let key = tag.to_lowercase();
+                let entry = tag_counts.entry(key).or_insert_with(|| (tag.clone(), 0));
+                entry.1 += 1;
+            }
+        }
+    }
+    let mut top_hashtags: Vec<(String, usize)> = tag_counts.into_values().collect();
+    top_hashtags.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    top_hashtags.truncate(50);
+
+    ArchiveStatsSummary {
+        schema_version: 1,
+        generated_at: manifest.generated_at.clone(),
+        total_collections: manifest.total_collections,
+        total_videos: manifest.total_videos,
+        total_authors: manifest.total_authors,
+        unknown_author_videos,
+        missing_date_videos,
+        total_size_bytes,
+        total_duration_secs,
+        total_text_comments: manifest.total_text_comments,
+        total_replies: manifest.total_replies,
+        top_hashtags,
+    }
+}
+
+pub fn render_author_js(author_id: &str, raw_json: &str) -> Result<String, String> {
+    let id_json = serde_json::to_string(author_id)
+        .map_err(|e| format!("Failed to serialize author id: {e}"))?;
+    let _: serde_json::Value = serde_json::from_str(raw_json)
+        .map_err(|e| format!("Author JSON for '{author_id}' is invalid: {e}"))?;
+    let safe_id = escape_json_for_js(&id_json);
+    let safe_body = escape_json_for_js(raw_json);
+    Ok(format!(
+        "(window.ExitTikTokAuthors = window.ExitTikTokAuthors || {{}})[{safe_id}] = {safe_body};\n"
+    ))
+}
+
+pub fn render_stats_js(summary: &ArchiveStatsSummary) -> Result<String, String> {
+    let raw = serde_json::to_string_pretty(summary)
+        .map_err(|e| format!("Failed to serialize stats summary: {e}"))?;
+    Ok(format!("window.ExitTikTokStats = {};\n", escape_json_for_js(&raw)))
 }
 
 pub fn render_archive_index_js(index: &ArchiveIndex) -> Result<String, String> {
@@ -346,6 +530,7 @@ pub fn build_archive_zip<FP, FV>(
     manifest: &ArchiveManifest,
     videos: &[VideoToPack],
     comment_files: &[CommentFileToPack],
+    author_files: &[AuthorFileToPack],
     mut on_progress: FP,
     mut on_validating: FV,
 ) -> Result<u64, String>
@@ -365,6 +550,11 @@ where
     let archive_index = build_archive_index(manifest, &packed_comment_set)?;
     let archive_index_js = render_archive_index_js(&archive_index)?;
     let archive_index_bytes = archive_index_js.as_bytes();
+    let stats_summary = build_stats_summary(manifest);
+    let stats_json = serde_json::to_vec_pretty(&stats_summary)
+        .map_err(|e| format!("Failed to serialize statistics summary: {e}"))?;
+    let stats_js = render_stats_js(&stats_summary)?;
+    let stats_js_bytes = stats_js.as_bytes();
 
     // Map video_id -> json archive path so we can emit matching classic .js comment scripts.
     let mut comment_id_by_path = std::collections::HashMap::new();
@@ -378,14 +568,22 @@ where
         }
     }
 
-    let mut total_bytes = manifest_json.len() as u64 + archive_index_bytes.len() as u64;
-    let mut total_files = 2usize; // manifest.json + archive-index.js
+    let mut total_bytes = manifest_json.len() as u64
+        + archive_index_bytes.len() as u64
+        + stats_json.len() as u64
+        + stats_js_bytes.len() as u64;
+    let mut total_files = 4usize; // manifest.json + archive-index.js + statistics/summary.{json,js}
     for v in videos {
         total_bytes += std::fs::metadata(&v.disk_path).map(|m| m.len()).unwrap_or(0);
         total_files += 1;
     }
     for cf in comment_files {
         let len = std::fs::metadata(&cf.disk_path).map(|m| m.len()).unwrap_or(0);
+        total_bytes += len * 2; // .json + .js wrapper
+        total_files += 2;
+    }
+    for af in author_files {
+        let len = std::fs::metadata(&af.disk_path).map(|m| m.len()).unwrap_or(0);
         total_bytes += len * 2; // .json + .js wrapper
         total_files += 2;
     }
@@ -544,6 +742,72 @@ where
         report(bytes_written, files_packed);
     }
 
+    // 4c. Pack centralized ReplicatedBio author records (.json + lazy classic .js wrapper)
+    for af in author_files {
+        if !is_safe_archive_path(&af.archive_path) {
+            let _ = std::fs::remove_file(tmp_zip);
+            return Err(format!("Refusing unsafe author archive path: {}", af.archive_path));
+        }
+        let raw_author_json = std::fs::read_to_string(&af.disk_path).map_err(|e| {
+            let _ = std::fs::remove_file(tmp_zip);
+            format!("Failed to read author file {:?}: {e}", af.disk_path)
+        })?;
+        let raw_bytes = raw_author_json.as_bytes();
+        let entry_name = format!("{root}/{}", af.archive_path);
+        zip.start_file(entry_name, deflate_opts).map_err(|e| {
+            let _ = std::fs::remove_file(tmp_zip);
+            format!("ZIP write error (author header): {e}")
+        })?;
+        zip.write_all(raw_bytes).map_err(|e| {
+            let _ = std::fs::remove_file(tmp_zip);
+            format!("ZIP write error (author data): {e}")
+        })?;
+        bytes_written += raw_bytes.len() as u64;
+        files_packed += 1;
+
+        let js_rel_path = comment_script_path_for(&af.archive_path);
+        let wrapper_js = render_author_js(&af.author_id, &raw_author_json).map_err(|e| {
+            let _ = std::fs::remove_file(tmp_zip);
+            e
+        })?;
+        zip.start_file(format!("{root}/{js_rel_path}"), deflate_opts).map_err(|e| {
+            let _ = std::fs::remove_file(tmp_zip);
+            format!("ZIP write error (author script header): {e}")
+        })?;
+        zip.write_all(wrapper_js.as_bytes()).map_err(|e| {
+            let _ = std::fs::remove_file(tmp_zip);
+            format!("ZIP write error (author script data): {e}")
+        })?;
+        bytes_written += wrapper_js.len() as u64;
+        files_packed += 1;
+        report(bytes_written, files_packed);
+    }
+
+    // 4d. Pack precomputed statistics summary (.json + classic .js bootstrap)
+    zip.start_file(format!("{root}/statistics/summary.json"), deflate_opts)
+        .map_err(|e| {
+            let _ = std::fs::remove_file(tmp_zip);
+            format!("ZIP write error (stats json): {e}")
+        })?;
+    zip.write_all(&stats_json).map_err(|e| {
+        let _ = std::fs::remove_file(tmp_zip);
+        format!("ZIP write error (stats json bytes): {e}")
+    })?;
+    bytes_written += stats_json.len() as u64;
+    files_packed += 1;
+    zip.start_file(format!("{root}/statistics/summary.js"), deflate_opts)
+        .map_err(|e| {
+            let _ = std::fs::remove_file(tmp_zip);
+            format!("ZIP write error (stats js): {e}")
+        })?;
+    zip.write_all(stats_js_bytes).map_err(|e| {
+        let _ = std::fs::remove_file(tmp_zip);
+        format!("ZIP write error (stats js bytes): {e}")
+    })?;
+    bytes_written += stats_js_bytes.len() as u64;
+    files_packed += 1;
+    report(bytes_written, files_packed);
+
     let mut finished = zip.finish().map_err(|e| {
         let _ = std::fs::remove_file(tmp_zip);
         format!("Failed to finalize ZIP: {e}")
@@ -556,7 +820,7 @@ where
 
     // 5. Mandatory integrity validation BEFORE publishing archive.zip
     on_validating();
-    if let Err(e) = validate_archive_zip(tmp_zip, root, videos, comment_files) {
+    if let Err(e) = validate_archive_zip(tmp_zip, root, videos, comment_files, author_files) {
         let _ = std::fs::remove_file(tmp_zip);
         return Err(format!("ZIP validation failed: {e}"));
     }
@@ -586,6 +850,7 @@ pub fn validate_archive_zip(
     root: &str,
     videos: &[VideoToPack],
     comment_files: &[CommentFileToPack],
+    author_files: &[AuthorFileToPack],
 ) -> Result<(), String> {
     let meta = std::fs::metadata(zip_path).map_err(|e| format!("Cannot stat archive: {e}"))?;
     if meta.len() == 0 {
@@ -656,6 +921,21 @@ pub fn validate_archive_zip(
         if !entries.contains(&expected_js) {
             return Err(format!("Missing comment script entry in archive: {expected_js}"));
         }
+    }
+    for af in author_files {
+        let expected = format!("{root}/{}", af.archive_path);
+        if !entries.contains(&expected) {
+            return Err(format!("Missing author entry in archive: {expected}"));
+        }
+        let expected_js = format!("{root}/{}", comment_script_path_for(&af.archive_path));
+        if !entries.contains(&expected_js) {
+            return Err(format!("Missing author script entry in archive: {expected_js}"));
+        }
+    }
+    if !entries.contains(&format!("{root}/statistics/summary.json"))
+        || !entries.contains(&format!("{root}/statistics/summary.js"))
+    {
+        return Err("Missing statistics summary files in archive".to_string());
     }
 
     Ok(())
@@ -787,7 +1067,7 @@ mod tests {
 
         let manifest = ArchiveManifest {
             app: "Exit TikTok".to_string(),
-            schema_version: 2,
+            schema_version: 3,
             generated_at: "2026-12-27T14:00:00Z".to_string(),
             profile_username: "demo".to_string(),
             profile_url: "https://www.tiktok.com/@demo".to_string(),
@@ -795,11 +1075,29 @@ mod tests {
             max_video_size_bytes: None,
             avoid_h265: false,
             comments_included: true,
+            authors_included: true,
             total_collections: 1,
             total_videos: 1,
+            total_authors: 1,
+            authors_complete: 1,
+            authors_failed: 0,
             failed_videos: 0,
             total_text_comments: 0,
             total_replies: 0,
+            authors: vec![ManifestAuthorSummary {
+                id: "author-001".to_string(),
+                tiktok_user_id: Some("999".to_string()),
+                username: Some("demo".to_string()),
+                display_name: Some("Demo Creator".to_string()),
+                profile_path: "authors/author-001.json".to_string(),
+                profile_url: Some("https://www.tiktok.com/@demo".to_string()),
+                verified: Some(false),
+                status: "complete".to_string(),
+                has_bio: true,
+                link_count: 1,
+                archived_video_count: 1,
+                collection_count: 1,
+            }],
             collections: vec![ManifestCollection {
                 id: "1".to_string(),
                 name: "Tech".to_string(),
@@ -812,7 +1110,12 @@ mod tests {
                     filename: "video-001.mp4".to_string(),
                     relative_path: "collections/Tech/video-001.mp4".to_string(),
                     title: "Demo".to_string(),
+                    description: Some("Demo #rust".to_string()),
                     uploader: Some("demo".to_string()),
+                    author_id: Some("author-001".to_string()),
+                    published_at: Some("2026-12-01T12:00:00Z".to_string()),
+                    published_at_precision: Some("timestamp".to_string()),
+                    hashtags: vec!["rust".to_string()],
                     position: 1,
                     duration_secs: Some(12.0),
                     resolution: Some("720x1280".to_string()),
@@ -838,6 +1141,9 @@ mod tests {
             }],
         };
 
+        let author_file = dir.join("author-001.json");
+        std::fs::write(&author_file, br#"{"schema_version":1,"author_id":"author-001","bio":"Hi </script>","links":[]}"#).unwrap();
+
         let mut saw_validating = false;
         let mut saw_progress = false;
         let size = build_archive_zip(
@@ -852,6 +1158,11 @@ mod tests {
             &[CommentFileToPack {
                 archive_path: "comments/123.json".to_string(),
                 disk_path: cmt_file,
+            }],
+            &[AuthorFileToPack {
+                author_id: "author-001".to_string(),
+                archive_path: "authors/author-001.json".to_string(),
+                disk_path: author_file,
             }],
             |p| {
                 if p.files_packed > 0 {
@@ -871,7 +1182,7 @@ mod tests {
         // Corrupt ZIP must fail validation cleanly
         let bad = dir.join("bad.zip");
         std::fs::write(&bad, b"not a zip").unwrap();
-        assert!(validate_archive_zip(&bad, "Exit-TikTok-Archive", &[], &[]).is_err());
+        assert!(validate_archive_zip(&bad, "Exit-TikTok-Archive", &[], &[], &[]).is_err());
 
         let f = File::open(&final_zip).unwrap();
         let mut archive = zip::ZipArchive::new(f).unwrap();
@@ -881,6 +1192,10 @@ mod tests {
         assert!(names.contains(&"Exit-TikTok-Archive/collections/Tech/video-001.mp4".to_string()));
         assert!(names.contains(&"Exit-TikTok-Archive/comments/123.json".to_string()));
         assert!(names.contains(&"Exit-TikTok-Archive/comments/123.js".to_string()));
+        assert!(names.contains(&"Exit-TikTok-Archive/authors/author-001.json".to_string()));
+        assert!(names.contains(&"Exit-TikTok-Archive/authors/author-001.js".to_string()));
+        assert!(names.contains(&"Exit-TikTok-Archive/statistics/summary.json".to_string()));
+        assert!(names.contains(&"Exit-TikTok-Archive/statistics/summary.js".to_string()));
 
         // Verify archive-index.js contents and relative paths
         let mut idx_text = String::new();
@@ -896,7 +1211,9 @@ mod tests {
             .strip_suffix(';')
             .unwrap();
         let parsed: serde_json::Value = serde_json::from_str(json_part).unwrap();
-        assert_eq!(parsed["schemaVersion"], 1);
+        assert_eq!(parsed["schemaVersion"], 2);
+        assert_eq!(parsed["authors"][0]["profileScriptPath"], "./authors/author-001.js");
+        assert_eq!(parsed["collections"][0]["videos"][0]["authorId"], "author-001");
         assert_eq!(
             parsed["collections"][0]["videos"][0]["path"],
             "./collections/Tech/video-001.mp4"

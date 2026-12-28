@@ -32,6 +32,11 @@
     infoModalPreviousFocus: null,
     replySeq: 0,
     loadedCommentScripts: new Map(), // video_id -> script element cleanup
+    activeView: "welcome",
+    authorReturnView: "collections",
+    authorLoadSeq: 0,
+    currentAuthorId: null,
+    playerCollectionLabel: null,
   };
 
   // Elements
@@ -39,10 +44,17 @@
   const welcomeView = $("welcomeView");
   const collectionsView = $("collectionsView");
   const collectionDetailView = $("collectionDetailView");
+  const authorsView = $("authorsView");
+  const authorView = $("authorView");
+  const statsView = $("statsView");
   const playerOverlay = $("playerOverlay");
 
   const brandBtn = $("brandBtn");
   const activeArchiveBadge = $("activeArchiveBadge");
+  const primaryNav = $("primaryNav");
+  const navCollectionsBtn = $("navCollectionsBtn");
+  const navAuthorsBtn = $("navAuthorsBtn");
+  const navStatsBtn = $("navStatsBtn");
   const archiveMenuBtn = $("archiveMenuBtn");
   const archiveMenu = $("archiveMenu");
   const menuOpenArchiveBtn = $("menuOpenArchiveBtn");
@@ -232,11 +244,39 @@
     if (!raw || typeof raw !== "object") {
       return { error: "Archive index is missing or not an object." };
     }
-    if (raw.schemaVersion !== 1) {
+    if (raw.schemaVersion !== 1 && raw.schemaVersion !== 2) {
       return { error: `Unsupported archive index schema version: ${String(raw.schemaVersion)}.` };
     }
     if (!Array.isArray(raw.collections)) {
       return { error: "Archive index is missing its collections list." };
+    }
+
+    const authors = [];
+    if (Array.isArray(raw.authors)) {
+      for (const a of raw.authors) {
+        if (!a || typeof a !== "object" || !a.id) continue;
+        const safeJson = a.profilePath && isSafeRelativePath(a.profilePath)
+          ? normalizePath(a.profilePath.replace(/^\.\//, ""))
+          : null;
+        const safeScript = a.profileScriptPath && isSafeRelativePath(a.profileScriptPath)
+          ? normalizePath(a.profileScriptPath.replace(/^\.\//, ""))
+          : null;
+        authors.push({
+          id: String(a.id),
+          tiktok_user_id: a.tiktokUserId || null,
+          username: a.username || null,
+          display_name: a.displayName || null,
+          profile_path: safeJson,
+          profile_script_path: safeScript,
+          profile_url: a.profileUrl || null,
+          verified: typeof a.verified === "boolean" ? a.verified : null,
+          status: a.status || "partial",
+          has_bio: Boolean(a.hasBio),
+          link_count: Number(a.linkCount || 0),
+          archived_video_count: Number(a.videoCount || 0),
+          collection_count: Number(a.collectionCount || 0),
+        });
+      }
     }
 
     const seenColIds = new Set();
@@ -283,7 +323,12 @@
           filename: String(v.filename || v.path.split("/").pop() || v.id),
           relative_path: normalizePath(v.path.replace(/^\.\//, "")),
           title: String(v.title || v.filename || v.id),
+          description: v.description || null,
           uploader: v.uploader || null,
+          author_id: v.authorId || null,
+          published_at: v.publishedAt || null,
+          published_at_precision: v.publishedAtPrecision || null,
+          hashtags: Array.isArray(v.hashtags) ? v.hashtags.map(String) : [],
           position: Number(v.position || videos.length + 1),
           duration_secs: typeof v.duration === "number" ? v.duration : null,
           resolution: v.resolution || (v.width && v.height ? `${v.width}x${v.height}` : null),
@@ -307,19 +352,24 @@
     return {
       manifest: {
         app: "Exit TikTok",
-        schema_version: Number(raw.manifestSchemaVersion || 2),
-        index_schema_version: 1,
+        schema_version: Number(raw.manifestSchemaVersion || 3),
+        index_schema_version: Number(raw.schemaVersion || 1),
         generated_at: raw.generatedAt || null,
         archive_name: raw.archiveName || (raw.profileUsername ? `@${raw.profileUsername}` : "Exit TikTok Archive"),
         profile_username: raw.profileUsername || "",
         encoding_mode: raw.encodingMode || "preserve_source",
         avoid_h265: Boolean(raw.avoidH265),
         comments_included: Boolean(raw.commentsIncluded),
+        authors_included: Boolean(raw.authorsIncluded || authors.length > 0),
         total_collections: collections.length,
         total_videos: seenVidIds.size,
+        total_authors: Number(raw.totalAuthors || authors.length),
+        authors_complete: Number(raw.authorsComplete || 0),
+        authors_failed: Number(raw.authorsFailed || 0),
         failed_videos: Number(raw.failedVideos || 0),
         total_text_comments: Number(raw.totalTextComments || 0),
         total_replies: Number(raw.totalReplies || 0),
+        authors,
         collections,
       },
     };
@@ -329,6 +379,7 @@
     const loaded = Boolean(state.manifest);
     if (brandBtn) brandBtn.disabled = !loaded;
     if (menuAboutBtn) menuAboutBtn.disabled = !loaded;
+    if (primaryNav) primaryNav.classList.toggle("hidden", !loaded);
     if (returnToCurrentBtn) returnToCurrentBtn.classList.toggle("hidden", !loaded);
     if (activeArchiveBadge) {
       if (loaded) {
@@ -347,11 +398,15 @@
   function resetLoadedArchive() {
     closePlayer();
     state.commentsCache.clear();
+    if (window.ExitTikTokAuthorsUI && window.ExitTikTokAuthorsUI.clearCache) {
+      window.ExitTikTokAuthorsUI.clearCache();
+    }
     state.currentCommentArchive = null;
     state.currentCommentMeta = null;
     state.fileMap = new Map();
     state.manifest = null;
     state.currentCollection = null;
+    state.currentAuthorId = null;
     state.sourceMode = "none";
     setArchiveNotice("");
     updateArchiveUiState();
@@ -737,10 +792,29 @@
     showView("collections");
   }
 
+  function setNavCurrent(view) {
+    const map = [
+      [navCollectionsBtn, view === "collections" || view === "detail"],
+      [navAuthorsBtn, view === "authors" || view === "author"],
+      [navStatsBtn, view === "stats"],
+    ];
+    for (const [btn, active] of map) {
+      if (!btn) continue;
+      btn.classList.toggle("is-active", active);
+      if (active) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    }
+  }
+
   function showView(view) {
+    state.activeView = view;
     welcomeView.classList.toggle("hidden", view !== "welcome");
     collectionsView.classList.toggle("hidden", view !== "collections");
     collectionDetailView.classList.toggle("hidden", view !== "detail");
+    if (authorsView) authorsView.classList.toggle("hidden", view !== "authors");
+    if (authorView) authorView.classList.toggle("hidden", view !== "author");
+    if (statsView) statsView.classList.toggle("hidden", view !== "stats");
+    setNavCurrent(view);
     if (brandBtn) brandBtn.disabled = !state.manifest;
     if (view === "welcome") {
       document.title = "Exit TikTok — Offline Archive";
@@ -749,11 +823,109 @@
       document.title = `${label} — Exit TikTok Offline Archive`;
     } else if (view === "detail" && state.currentCollection) {
       document.title = `${state.currentCollection.name} — Exit TikTok Offline Archive`;
+    } else if (view === "authors") {
+      document.title = "Authors — Exit TikTok Offline Archive";
+    } else if (view === "stats") {
+      document.title = "Your Statistics — Exit TikTok Offline Archive";
     }
     if (mainEl) {
       mainEl.focus({ preventScroll: false });
     }
   }
+
+  function resolveAuthorIdForVideo(v) {
+    if (!v) return null;
+    if (v.author_id) return v.author_id;
+    if (v.uploader) return `handle:${String(v.uploader).toLowerCase()}`;
+    return "author-unknown";
+  }
+
+  function resolveAuthorLabelForVideo(v) {
+    if (!v) return "Unknown creator";
+    const aid = resolveAuthorIdForVideo(v);
+    const summary = window.ExitTikTokAuthorsUI && window.ExitTikTokAuthorsUI.getAuthorSummary(state.manifest, aid);
+    if (summary) return window.ExitTikTokAuthorsUI.authorDisplayLabel(summary);
+    return v.uploader ? `@${v.uploader}` : "Unknown creator";
+  }
+
+  function openAuthorsDirectory() {
+    if (!state.manifest || !window.ExitTikTokAuthorsUI) return;
+    closePlayer();
+    window.ExitTikTokAuthorsUI.renderAuthorsDirectory(authorsView, state.manifest, {
+      onOpenAuthor: (authorId) => openAuthorProfile(authorId),
+    });
+    showView("authors");
+  }
+
+  function openStatsDashboard() {
+    if (!state.manifest || !window.ExitTikTokStatsUI) return;
+    closePlayer();
+    window.ExitTikTokStatsUI.renderStatsDashboard(statsView, state.manifest, {
+      formatBytes,
+      formatDuration,
+      onOpenAuthor: (authorId) => openAuthorProfile(authorId),
+      onOpenCollection: (col) => openCollection(col),
+      onPlayVideos: (videoList, index, label) => {
+        state.filteredVideos = videoList;
+        state.playerCollectionLabel = label || "Statistics";
+        openPlayer(index);
+      },
+    });
+    showView("stats");
+  }
+
+  function openAuthorProfile(authorId) {
+    if (!state.manifest || !window.ExitTikTokAuthorsUI || !authorId) return;
+    // Close player cleanly if opened from inside the video player overlay
+    if (!playerOverlay.classList.contains("hidden")) {
+      closePlayer();
+    }
+    if (state.activeView !== "author") {
+      state.authorReturnView = state.activeView;
+    }
+    state.currentAuthorId = authorId;
+    const seq = ++state.authorLoadSeq;
+    const backLabels = {
+      collections: "Collections",
+      detail: state.currentCollection ? state.currentCollection.name : "Collection",
+      authors: "Authors",
+      stats: "Your Statistics",
+    };
+    const summary = window.ExitTikTokAuthorsUI.getAuthorSummary(state.manifest, authorId);
+    const label = summary ? window.ExitTikTokAuthorsUI.authorDisplayLabel(summary) : authorId;
+    document.title = `${label} — ReplicatedBio — Exit TikTok`;
+    showView("author");
+    window.ExitTikTokAuthorsUI.renderReplicatedBio(authorView, state.manifest, authorId, {
+      sourceMode: state.sourceMode,
+      fileMap: state.fileMap,
+      helpers: { isSafeRelativePath, toSafeRelativeUrl, normalizePath, getFileFromEntry },
+      isStale: () => seq !== state.authorLoadSeq,
+      formatDuration,
+      backLabel: backLabels[state.authorReturnView] || "Back",
+      onBack: () => {
+        if (state.authorReturnView === "authors") openAuthorsDirectory();
+        else if (state.authorReturnView === "stats") openStatsDashboard();
+        else if (state.authorReturnView === "detail" && state.currentCollection) showView("detail");
+        else showView("collections");
+      },
+      onOpenCollection: (col) => openCollection(col),
+      onPlayVideos: (videoList, index, creatorName) => {
+        state.filteredVideos = videoList;
+        state.playerCollectionLabel = creatorName;
+        openPlayer(index);
+      },
+    });
+  }
+
+  if (navCollectionsBtn) {
+    navCollectionsBtn.addEventListener("click", () => {
+      if (!state.manifest) return;
+      closePlayer();
+      showView("collections");
+    });
+  }
+  if (navAuthorsBtn) navAuthorsBtn.addEventListener("click", openAuthorsDirectory);
+  if (navStatsBtn) navStatsBtn.addEventListener("click", openStatsDashboard);
 
   brandBtn.addEventListener("click", () => {
     if (!state.manifest) return;
@@ -861,6 +1033,7 @@
         ["Profile", m.profile_username ? `@${m.profile_username}` : "—"],
         ["Collections", String(m.total_collections)],
         ["Videos", String(m.total_videos)],
+        ["Unique authors", String(m.total_authors || (window.ExitTikTokAuthorsUI ? window.ExitTikTokAuthorsUI.listAuthors(m).length : 0))],
         ["Comments", m.comments_included ? `${Number(m.total_text_comments || 0).toLocaleString()} text comments` : "Not included"],
         ["Encoding mode", String(m.encoding_mode || "preserve_source").replace("_", " ")],
         ["H.264 compatibility", m.avoid_h265 ? "Enabled" : "Default"],
@@ -957,6 +1130,7 @@
 
   function openCollection(col) {
     state.currentCollection = col;
+    state.playerCollectionLabel = col.name;
     searchInput.value = "";
     sortSelect.value = "position-asc";
     collectionTitle.textContent = col.name;
@@ -1012,7 +1186,19 @@
       titleDiv.textContent = v.title || v.filename;
       const subDiv = document.createElement("div");
       subDiv.className = "video-sub-cell";
-      subDiv.textContent = v.uploader ? `@${v.uploader}` : v.filename;
+      if (v.uploader || v.author_id) {
+        const aid = resolveAuthorIdForVideo(v);
+        const label = resolveAuthorLabelForVideo(v);
+        const summary = window.ExitTikTokAuthorsUI && window.ExitTikTokAuthorsUI.getAuthorSummary(state.manifest, aid);
+        subDiv.appendChild(
+          window.ExitTikTokAuthorsUI.createAuthorLink(aid, label, {
+            onOpen: openAuthorProfile,
+            verified: Boolean(summary && summary.verified),
+          })
+        );
+      } else {
+        subDiv.textContent = v.filename;
+      }
       tdTitle.append(titleDiv, subDiv);
 
       const tdCmt = document.createElement("td");
@@ -1183,16 +1369,31 @@
     }
   }
 
-  function buildPlayerSub(v) {
+  function renderPlayerSub(v) {
+    playerSub.innerHTML = "";
     const parts = [];
-    if (v.uploader) parts.push(`@${v.uploader}`);
+    if (v.uploader || v.author_id) {
+      const aid = resolveAuthorIdForVideo(v);
+      const label = resolveAuthorLabelForVideo(v);
+      const summary = window.ExitTikTokAuthorsUI && window.ExitTikTokAuthorsUI.getAuthorSummary(state.manifest, aid);
+      playerSub.appendChild(
+        window.ExitTikTokAuthorsUI.createAuthorLink(aid, label, {
+          className: "author-link-player",
+          onOpen: openAuthorProfile,
+          verified: Boolean(summary && summary.verified),
+        })
+      );
+    }
     const liveW = videoEl.videoWidth || 0;
     const liveH = videoEl.videoHeight || 0;
     if (liveW > 0 && liveH > 0) parts.push(`${liveW}x${liveH}`);
     else if (v.resolution) parts.push(v.resolution);
     parts.push(formatBytes(v.file_size_bytes));
     if (v.codecs) parts.push(v.codecs);
-    return parts.join(" · ");
+    if (parts.length) {
+      const sep = playerSub.childNodes.length ? " · " : "";
+      playerSub.appendChild(document.createTextNode(sep + parts.join(" · ")));
+    }
   }
 
   async function loadCurrentVideo() {
@@ -1212,9 +1413,9 @@
     }
 
     playerCounter.textContent = `${state.currentIndex + 1} / ${state.filteredVideos.length}`;
-    playerCollection.textContent = state.currentCollection ? state.currentCollection.name : "";
+    playerCollection.textContent = state.playerCollectionLabel || (state.currentCollection ? state.currentCollection.name : "");
     playerTitle.textContent = v.title || v.filename;
-    playerSub.textContent = buildPlayerSub(v);
+    renderPlayerSub(v);
 
     prevVideoBtn.disabled = state.currentIndex <= 0;
     nextVideoBtn.disabled = state.currentIndex >= state.filteredVideos.length - 1;
@@ -1736,7 +1937,7 @@
     updateOrientationMetadata();
     const v = state.filteredVideos[state.currentIndex];
     if (v) {
-      playerSub.textContent = buildPlayerSub(v);
+      renderPlayerSub(v);
       if (isFinite(videoEl.duration) && videoEl.duration > 0) {
         timeDuration.textContent = formatDuration(videoEl.duration);
       }

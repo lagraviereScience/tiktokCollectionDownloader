@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -10,9 +10,11 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::archives::zip_builder::{
-    build_archive_zip, ArchiveManifest, CommentFileToPack, ManifestCollection, ManifestVideo,
-    ManifestVideoComments, VideoToPack,
+    build_archive_zip, ArchiveManifest, AuthorFileToPack, CommentFileToPack,
+    ManifestAuthorSummary, ManifestCollection, ManifestVideo, ManifestVideoComments, VideoToPack,
 };
+use crate::authors::extractor::fetch_author_profile_snapshot;
+use crate::authors::{compute_author_key, AuthorLink};
 use crate::comments::{
     archive_video_comments, CommentFetchOptions, CommentMetricsSnapshot, CommentProvider,
     CommentScheduler, CommentStatus, PublicWebCommentProvider,
@@ -159,8 +161,28 @@ pub struct WorkerHandle {
     comment_scheduler: CommentScheduler,
     comment_video_sem: Arc<Semaphore>,
     comment_provider: Arc<dyn CommentProvider>,
+    author_sem: Arc<Semaphore>,
+    author_client: Option<reqwest::Client>,
     cancel_tokens: Arc<Mutex<HashMap<String, CancellationToken>>>,
     active_jobs: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct JobAuthorRow {
+    author_key: String,
+    tiktok_user_id: Option<String>,
+    username: Option<String>,
+    display_name: Option<String>,
+    bio: Option<String>,
+    profile_url: Option<String>,
+    verified: Option<i64>,
+    is_private: i64,
+    links_json: String,
+    status: String,
+    source: Option<String>,
+    error_message: Option<String>,
+    archived_at: Option<String>,
+    profile_last_checked_at: Option<String>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -168,7 +190,14 @@ struct CompletedVideoRow {
     video_id: String,
     output_filename: String,
     title: String,
+    description: Option<String>,
     uploader: Option<String>,
+    uploader_id: Option<String>,
+    uploader_display_name: Option<String>,
+    author_key: Option<String>,
+    published_at: Option<String>,
+    published_at_precision: Option<String>,
+    hashtags_json: Option<String>,
     position: i64,
     duration_secs: Option<f64>,
     final_resolution: Option<String>,
@@ -246,6 +275,10 @@ impl WorkerHandle {
         );
         let comment_video_sem = Arc::new(Semaphore::new(config.max_concurrent_comments.max(1)));
         let comment_provider: Arc<dyn CommentProvider> = Arc::new(PublicWebCommentProvider::new());
+        let author_sem = Arc::new(Semaphore::new(config.max_concurrent_authors.max(1)));
+        let author_client = crate::authors::ssrf::build_safe_client()
+            .map_err(|e| tracing::warn!("author HTTP client init failed: {e}"))
+            .ok();
 
         tracing::info!(
             max_concurrent_jobs = config.max_concurrent_jobs,
@@ -255,6 +288,7 @@ impl WorkerHandle {
             max_concurrent_compression = compression_scheduler.max_global(),
             min_concurrent_compression = config.min_concurrent_compression,
             max_concurrent_comments = config.max_concurrent_comments,
+            max_concurrent_authors = config.max_concurrent_authors,
             comment_page_size = config.comment_page_size,
             cpu_high = config.cpu_high_watermark,
             cpu_critical = config.cpu_critical_watermark,
@@ -262,8 +296,9 @@ impl WorkerHandle {
             gpu_critical = config.gpu_critical_watermark,
             gpu_nvenc_enabled = compression_scheduler.gpu_enabled(),
             download_start_interval_ms = config.download_start_interval_ms,
+            author_start_interval_ms = config.author_start_interval_ms,
             ytdlp_concurrent_fragments = config.ytdlp_concurrent_fragments,
-            "initialized global discovery, download, comment, and adaptive compression schedulers"
+            "initialized global discovery, download, comment, author, and adaptive compression schedulers"
         );
 
         Self {
@@ -277,6 +312,8 @@ impl WorkerHandle {
             comment_scheduler,
             comment_video_sem,
             comment_provider,
+            author_sem,
+            author_client,
             cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
             active_jobs: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
@@ -417,6 +454,13 @@ impl WorkerHandle {
             "UPDATE job_videos SET comment_status = 'pending', updated_at = ? WHERE comment_status = 'fetching'",
         )
         .bind(&now)
+        .execute(&self.pool)
+        .await;
+
+        // Authors interrupted mid-fetch revert to pending so profiles resume cleanly
+        let _ = sqlx::query(
+            "UPDATE job_authors SET status = 'pending' WHERE status = 'fetching'",
+        )
         .execute(&self.pool)
         .await;
     }
@@ -736,6 +780,13 @@ impl WorkerHandle {
                 return;
             }
         };
+        let authors_dir = match self.storage.job_authors_dir(&user_id, job_id) {
+            Ok(p) => p,
+            Err(e) => {
+                self.fail_job(job_id, &e.to_string()).await;
+                return;
+            }
+        };
 
         // Mark comments skipped immediately if disabled for this job
         if !include_comments {
@@ -765,7 +816,31 @@ impl WorkerHandle {
             .unwrap_or_default();
 
         let mut pipeline_tasks: JoinSet<()> = JoinSet::new();
+        let mut author_tasks: JoinSet<()> = JoinSet::new();
+        let mut authors_scheduled: HashSet<String> = HashSet::new();
         let mut spawned_any_work = false;
+
+        // Resume any pending author profile extractions left by crash recovery.
+        let pending_authors: Vec<(String, Option<String>, Option<String>, Option<String>)> =
+            sqlx::query_as(
+                "SELECT author_key, tiktok_user_id, username, display_name FROM job_authors WHERE job_id = ? AND status IN ('pending', 'fetching')",
+            )
+            .bind(job_id)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap_or_default();
+        for (akey, uid, uname, dname) in pending_authors {
+            if akey != "unknown" && authors_scheduled.insert(akey.clone()) {
+                let worker = self.clone();
+                let jid = job_id.to_string();
+                let tok = cancel.clone();
+                author_tasks.spawn(async move {
+                    worker
+                        .fetch_and_store_author(&jid, &akey, uid, uname, dname, tok)
+                        .await;
+                });
+            }
+        }
 
         // Immediately enqueue any already-discovered videos needing video or comment work (resume/recovery path).
         let existing_work: Vec<(String, String, String, String, String, String, i64, String, Option<String>, String)> =
@@ -882,8 +957,10 @@ impl WorkerHandle {
                 if self.is_cancelled(job_id, &cancel).await {
                     disc_set.abort_all();
                     pipeline_tasks.abort_all();
+                    author_tasks.abort_all();
                     while disc_set.join_next().await.is_some() {}
                     while pipeline_tasks.join_next().await.is_some() {}
+                    while author_tasks.join_next().await.is_some() {}
                     self.finish_cancelled(job_id).await;
                     return;
                 }
@@ -899,12 +976,23 @@ impl WorkerHandle {
                         let mut new_items = Vec::with_capacity(entries.len());
                         for entry in &entries {
                             let vid_row_id = uuid::Uuid::new_v4().to_string();
+                            let author_key = compute_author_key(
+                                entry.uploader_id.as_deref(),
+                                entry.uploader.as_deref(),
+                            );
+                            let hashtags_json = if entry.hashtags.is_empty() {
+                                None
+                            } else {
+                                serde_json::to_string(&entry.hashtags).ok()
+                            };
                             let ins = sqlx::query(
                                 r#"
                                 INSERT INTO job_videos (
-                                    id, job_id, job_collection_id, video_id, source_url, title, uploader,
+                                    id, job_id, job_collection_id, video_id, source_url, title, description,
+                                    uploader, uploader_id, uploader_display_name, author_key,
+                                    published_at, published_at_precision, hashtags_json,
                                     position, status, comment_status, duration_secs, created_at, updated_at
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
                                 "#,
                             )
                             .bind(&vid_row_id)
@@ -913,7 +1001,14 @@ impl WorkerHandle {
                             .bind(&entry.video_id)
                             .bind(&entry.source_url)
                             .bind(&entry.title)
+                            .bind(&entry.description)
                             .bind(&entry.uploader)
+                            .bind(&entry.uploader_id)
+                            .bind(&entry.display_name)
+                            .bind(&author_key)
+                            .bind(&entry.published_at)
+                            .bind(&entry.published_at_precision)
+                            .bind(&hashtags_json)
                             .bind(entry.position)
                             .bind(initial_comment_status)
                             .bind(entry.duration_secs)
@@ -922,6 +1017,19 @@ impl WorkerHandle {
                             .execute(&self.pool)
                             .await;
                             if ins.is_ok() {
+                                if author_key != "unknown" {
+                                    self.upsert_and_schedule_author(
+                                        job_id,
+                                        &author_key,
+                                        entry.uploader_id.as_deref(),
+                                        entry.uploader.as_deref(),
+                                        entry.display_name.as_deref(),
+                                        &mut authors_scheduled,
+                                        &mut author_tasks,
+                                        &cancel,
+                                    )
+                                    .await;
+                                }
                                 new_items.push(VideoWorkItem {
                                     row_id: vid_row_id,
                                     video_id: entry.video_id.clone(),
@@ -1005,7 +1113,9 @@ impl WorkerHandle {
         let (total_videos, _, _) = self.refresh_counts(job_id).await;
         if total_videos == 0 {
             pipeline_tasks.abort_all();
+            author_tasks.abort_all();
             while pipeline_tasks.join_next().await.is_some() {}
+            while author_tasks.join_next().await.is_some() {}
             let reason = if discovery_errors.is_empty() {
                 "No downloadable videos were found in the selected Collections.".to_string()
             } else {
@@ -1020,8 +1130,22 @@ impl WorkerHandle {
             while pipeline_tasks.join_next().await.is_some() {
                 if self.is_cancelled(job_id, &cancel).await {
                     pipeline_tasks.abort_all();
+                    author_tasks.abort_all();
                     // Wait for aborted tasks to unwind & kill child processes before continuing
                     while pipeline_tasks.join_next().await.is_some() {}
+                    while author_tasks.join_next().await.is_some() {}
+                    self.finish_cancelled(job_id).await;
+                    return;
+                }
+            }
+        }
+
+        // Wait for any remaining deduplicated author profile fetches before packaging
+        if !author_tasks.is_empty() {
+            while author_tasks.join_next().await.is_some() {
+                if self.is_cancelled(job_id, &cancel).await {
+                    author_tasks.abort_all();
+                    while author_tasks.join_next().await.is_some() {}
                     self.finish_cancelled(job_id).await;
                     return;
                 }
@@ -1060,10 +1184,43 @@ impl WorkerHandle {
         let mut total_replies = 0usize;
         let mut partial_or_failed_comments = 0usize;
 
+        // Track per-author archived videos & stats while building collections
+        struct AuthorAgg {
+            videos: Vec<serde_json::Value>,
+            by_collection: BTreeMap<String, usize>,
+            earliest_pub: Option<String>,
+            latest_pub: Option<String>,
+            total_text_comments: usize,
+            total_replies: usize,
+            seed_uid: Option<String>,
+            seed_username: Option<String>,
+            seed_display: Option<String>,
+        }
+        let mut author_aggs: BTreeMap<String, AuthorAgg> = BTreeMap::new();
+        let mut author_id_map: BTreeMap<String, String> = BTreeMap::new();
+        let mut next_author_num = 1usize;
+        let mut assign_author_id = |key: &str| -> String {
+            if let Some(existing) = author_id_map.get(key) {
+                return existing.clone();
+            }
+            let assigned = if key == "unknown" {
+                "author-unknown".to_string()
+            } else {
+                let id = format!("author-{next_author_num:03}");
+                next_author_num += 1;
+                id
+            };
+            author_id_map.insert(key.to_string(), assigned.clone());
+            assigned
+        };
+
         for (jc_id, cid, name, folder_name, _url, is_fav, pos, _st) in &collections {
             let vids: Vec<CompletedVideoRow> = sqlx::query_as(
                 r#"
-                SELECT video_id, output_filename, title, uploader, position, duration_secs,
+                SELECT video_id, output_filename, title, description, uploader,
+                       uploader_id, uploader_display_name, author_key,
+                       published_at, published_at_precision, hashtags_json,
+                       position, duration_secs,
                        final_resolution, final_size_bytes, original_size_bytes, final_codecs,
                        size_limit_enforced, audio_transcoded, warnings, relative_path,
                        comment_status, comment_source, comment_relative_path,
@@ -1090,7 +1247,14 @@ impl WorkerHandle {
                     video_id: vid,
                     output_filename: filename,
                     title,
+                    description,
                     uploader,
+                    uploader_id,
+                    uploader_display_name,
+                    author_key: db_author_key,
+                    published_at,
+                    published_at_precision,
+                    hashtags_json,
                     position: vpos,
                     duration_secs: dur,
                     final_resolution: res,
@@ -1120,6 +1284,22 @@ impl WorkerHandle {
                     .as_deref()
                     .and_then(|s| serde_json::from_str(s).ok())
                     .unwrap_or_default();
+                let hashtags: Vec<String> = hashtags_json
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str(s).ok())
+                    .unwrap_or_else(|| {
+                        crate::authors::extract_hashtags(
+                            description.as_deref().unwrap_or(&title),
+                        )
+                    });
+
+                let effective_author_key = db_author_key
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| {
+                        compute_author_key(uploader_id.as_deref(), uploader.as_deref())
+                    });
+                let assigned_author_id = assign_author_id(&effective_author_key);
+
                 videos_to_pack.push(VideoToPack {
                     archive_path: rel_path.clone(),
                     disk_path,
@@ -1158,12 +1338,67 @@ impl WorkerHandle {
                     None
                 };
 
+                {
+                    let agg = author_aggs
+                        .entry(effective_author_key.clone())
+                        .or_insert_with(|| AuthorAgg {
+                            videos: Vec::new(),
+                            by_collection: BTreeMap::new(),
+                            earliest_pub: None,
+                            latest_pub: None,
+                            total_text_comments: 0,
+                            total_replies: 0,
+                            seed_uid: uploader_id.clone(),
+                            seed_username: uploader.clone(),
+                            seed_display: uploader_display_name.clone(),
+                        });
+                    if agg.seed_uid.is_none() {
+                        agg.seed_uid = uploader_id.clone();
+                    }
+                    if agg.seed_username.is_none() {
+                        agg.seed_username = uploader.clone();
+                    }
+                    if agg.seed_display.is_none() {
+                        agg.seed_display = uploader_display_name.clone();
+                    }
+                    *agg.by_collection.entry(name.clone()).or_insert(0) += 1;
+                    if let Some(ref pub_ts) = published_at {
+                        if agg.earliest_pub.as_deref().map(|e| pub_ts.as_str() < e).unwrap_or(true) {
+                            agg.earliest_pub = Some(pub_ts.clone());
+                        }
+                        if agg.latest_pub.as_deref().map(|l| pub_ts.as_str() > l).unwrap_or(true) {
+                            agg.latest_pub = Some(pub_ts.clone());
+                        }
+                    }
+                    if include_comments {
+                        agg.total_text_comments += c_text.max(0) as usize;
+                        agg.total_replies += c_replies.max(0) as usize;
+                    }
+                    agg.videos.push(serde_json::json!({
+                        "id": vid,
+                        "collection_id": cid,
+                        "collection_name": name,
+                        "title": title,
+                        "relative_path": format!("./{rel_path}"),
+                        "published_at": published_at,
+                        "published_at_precision": published_at_precision,
+                        "duration_secs": dur,
+                        "file_size_bytes": fsize,
+                        "total_text_comments": if include_comments { c_text.max(0) } else { 0 },
+                    }));
+                }
+
                 m_vids.push(ManifestVideo {
                     id: vid,
                     filename,
                     relative_path: rel_path,
                     title,
+                    description,
                     uploader,
+                    author_id: Some(assigned_author_id),
+                    published_at,
+                    published_at_precision,
+                    hashtags,
                     position: vpos,
                     duration_secs: dur,
                     resolution: res,
@@ -1190,21 +1425,175 @@ impl WorkerHandle {
             }
         }
 
+        // Write centralized ReplicatedBio author JSON files for every author in completed videos
+        let author_rows: Vec<JobAuthorRow> = sqlx::query_as(
+            r#"
+            SELECT author_key, tiktok_user_id, username, display_name, bio, profile_url,
+                   verified, is_private, links_json, status, source, error_message,
+                   archived_at, profile_last_checked_at
+            FROM job_authors
+            WHERE job_id = ?
+            "#,
+        )
+        .bind(job_id)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        let author_row_by_key: HashMap<String, JobAuthorRow> = author_rows
+            .into_iter()
+            .map(|r| (r.author_key.clone(), r))
+            .collect();
+
+        let mut manifest_authors = Vec::new();
+        let mut authors_to_pack = Vec::new();
+        let mut authors_complete = 0usize;
+        let mut authors_failed = 0usize;
+        let packed_now = Utc::now().to_rfc3339();
+
+        for (akey, assigned_id) in &author_id_map {
+            let Some(agg) = author_aggs.get(akey) else {
+                continue;
+            };
+            let db_row = author_row_by_key.get(akey);
+            let links: Vec<AuthorLink> = db_row
+                .and_then(|r| serde_json::from_str(&r.links_json).ok())
+                .unwrap_or_default();
+            let status_str = db_row
+                .map(|r| r.status.as_str())
+                .unwrap_or(if akey == "unknown" { "unavailable" } else { "partial" });
+            if matches!(status_str, "complete") {
+                authors_complete += 1;
+            } else if matches!(status_str, "failed" | "unavailable") {
+                authors_failed += 1;
+            }
+            let bio = db_row.and_then(|r| r.bio.clone()).filter(|b| !b.trim().is_empty());
+            let username = db_row
+                .and_then(|r| r.username.clone())
+                .or_else(|| agg.seed_username.clone());
+            let display_name = db_row
+                .and_then(|r| r.display_name.clone())
+                .or_else(|| agg.seed_display.clone())
+                .or_else(|| username.clone())
+                .or_else(|| (akey == "unknown").then(|| "Unknown creator".to_string()));
+            let tiktok_user_id = db_row
+                .and_then(|r| r.tiktok_user_id.clone())
+                .or_else(|| agg.seed_uid.clone());
+            let profile_url = db_row.and_then(|r| r.profile_url.clone()).or_else(|| {
+                username
+                    .as_deref()
+                    .map(|u| format!("https://www.tiktok.com/@{}", u.trim_start_matches('@')))
+            });
+            let verified = db_row.and_then(|r| r.verified.map(|v| v != 0));
+            let is_private = db_row.map(|r| r.is_private != 0).unwrap_or(false);
+            let source = db_row
+                .and_then(|r| r.source.clone())
+                .unwrap_or_else(|| "video_metadata".to_string());
+            let error_msg = db_row.and_then(|r| r.error_message.clone());
+            let archived_at = db_row
+                .and_then(|r| r.archived_at.clone())
+                .unwrap_or_else(|| packed_now.clone());
+            let last_checked_at = db_row
+                .and_then(|r| r.profile_last_checked_at.clone())
+                .unwrap_or_else(|| packed_now.clone());
+
+            let author_doc = serde_json::json!({
+                "schema_version": 1,
+                "author_id": assigned_id,
+                "author_key": akey,
+                "tiktok_user_id": tiktok_user_id,
+                "username": username,
+                "display_name": display_name,
+                "bio": bio,
+                "profile_url": profile_url,
+                "verified": verified,
+                "is_private": is_private,
+                "links": links,
+                "status": status_str,
+                "source": source,
+                "error": error_msg,
+                "archived_at": archived_at,
+                "profile_last_checked_at": last_checked_at,
+                "statistics": {
+                    "archived_video_count": agg.videos.len(),
+                    "collection_count": agg.by_collection.len(),
+                    "videos_per_collection": agg.by_collection,
+                    "earliest_published_at": agg.earliest_pub,
+                    "latest_published_at": agg.latest_pub,
+                    "total_text_comments": agg.total_text_comments,
+                    "total_replies": agg.total_replies,
+                },
+                "archived_videos": agg.videos,
+            });
+
+            let rel_author_path = format!("authors/{assigned_id}.json");
+            let disk_author_path = authors_dir.join(format!("{assigned_id}.json"));
+            match serde_json::to_vec_pretty(&author_doc)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| std::fs::write(&disk_author_path, bytes).map_err(|e| e.to_string()))
+            {
+                Ok(()) => {
+                    authors_to_pack.push(AuthorFileToPack {
+                        author_id: assigned_id.clone(),
+                        archive_path: rel_author_path.clone(),
+                        disk_path: disk_author_path,
+                    });
+                    manifest_authors.push(ManifestAuthorSummary {
+                        id: assigned_id.clone(),
+                        tiktok_user_id,
+                        username,
+                        display_name,
+                        profile_path: rel_author_path,
+                        profile_url,
+                        verified,
+                        status: status_str.to_string(),
+                        has_bio: bio.is_some(),
+                        link_count: links.len(),
+                        archived_video_count: agg.videos.len(),
+                        collection_count: agg.by_collection.len(),
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!(job_id = %job_id, author_id = %assigned_id, error = %e, "failed to write author snapshot JSON");
+                }
+            }
+        }
+        manifest_authors.sort_by(|a, b| {
+            b.archived_video_count
+                .cmp(&a.archived_video_count)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let total_authors = manifest_authors.len();
+        let _ = sqlx::query(
+            "UPDATE jobs SET authors_total = ?, authors_complete = ?, authors_failed = ? WHERE id = ?",
+        )
+        .bind(total_authors as i64)
+        .bind(authors_complete as i64)
+        .bind(authors_failed as i64)
+        .bind(job_id)
+        .execute(&self.pool)
+        .await;
+
         let manifest = ArchiveManifest {
             app: "Exit TikTok".to_string(),
-            schema_version: 2,
-            generated_at: Utc::now().to_rfc3339(),
+            schema_version: 3,
+            generated_at: packed_now,
             profile_username,
             profile_url,
             encoding_mode: encoding_mode.as_str().to_string(),
             max_video_size_bytes: max_size_bytes,
             avoid_h265,
             comments_included: include_comments,
+            authors_included: true,
             total_collections: manifest_cols.len(),
             total_videos: videos_to_pack.len(),
+            total_authors,
+            authors_complete,
+            authors_failed,
             failed_videos: failed_count as usize,
             total_text_comments,
             total_replies,
+            authors: manifest_authors,
             collections: manifest_cols,
         };
 
@@ -1271,6 +1660,7 @@ impl WorkerHandle {
                 &manifest,
                 &videos_to_pack,
                 &comments_to_pack,
+                &authors_to_pack,
                 move |p| {
                     let _ = pack_tx_prog.send((p.fraction() * 92.0, false));
                 },
@@ -1362,6 +1752,197 @@ impl WorkerHandle {
                 self.fail_job(job_id, &format!("ZIP packaging failed: {e}")).await;
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn upsert_and_schedule_author(
+        &self,
+        job_id: &str,
+        author_key: &str,
+        tiktok_user_id: Option<&str>,
+        username: Option<&str>,
+        display_name: Option<&str>,
+        scheduled: &mut HashSet<String>,
+        author_tasks: &mut JoinSet<()>,
+        cancel: &CancellationToken,
+    ) {
+        let profile_url = username
+            .map(|u| u.trim().trim_start_matches('@'))
+            .filter(|u| !u.is_empty())
+            .map(|u| format!("https://www.tiktok.com/@{u}"));
+        let row_id = uuid::Uuid::new_v4().to_string();
+        let _ = sqlx::query(
+            r#"
+            INSERT OR IGNORE INTO job_authors (
+                id, job_id, author_key, tiktok_user_id, username, display_name,
+                profile_url, status, source
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 'video_metadata')
+            "#,
+        )
+        .bind(&row_id)
+        .bind(job_id)
+        .bind(author_key)
+        .bind(tiktok_user_id)
+        .bind(username)
+        .bind(display_name)
+        .bind(&profile_url)
+        .execute(&self.pool)
+        .await;
+
+        let _ = sqlx::query(
+            r#"
+            UPDATE job_authors
+            SET tiktok_user_id = COALESCE(tiktok_user_id, ?),
+                username = COALESCE(username, ?),
+                display_name = COALESCE(display_name, ?),
+                profile_url = COALESCE(profile_url, ?)
+            WHERE job_id = ? AND author_key = ?
+            "#,
+        )
+        .bind(tiktok_user_id)
+        .bind(username)
+        .bind(display_name)
+        .bind(&profile_url)
+        .bind(job_id)
+        .bind(author_key)
+        .execute(&self.pool)
+        .await;
+
+        if scheduled.insert(author_key.to_string()) {
+            let worker = self.clone();
+            let jid = job_id.to_string();
+            let akey = author_key.to_string();
+            let uid = tiktok_user_id.map(ToString::to_string);
+            let uname = username.map(ToString::to_string);
+            let dname = display_name.map(ToString::to_string);
+            let tok = cancel.clone();
+            author_tasks.spawn(async move {
+                worker
+                    .fetch_and_store_author(&jid, &akey, uid, uname, dname, tok)
+                    .await;
+            });
+        }
+    }
+
+    async fn fetch_and_store_author(
+        &self,
+        job_id: &str,
+        author_key: &str,
+        seed_uid: Option<String>,
+        seed_username: Option<String>,
+        seed_display: Option<String>,
+        cancel: CancellationToken,
+    ) {
+        if cancel.is_cancelled() {
+            return;
+        }
+        let permit = tokio::select! {
+            p = self.author_sem.acquire() => p.ok(),
+            _ = cancel.cancelled() => None,
+        };
+        if permit.is_none() || cancel.is_cancelled() {
+            return;
+        }
+
+        if self.config.author_start_interval_ms > 0 {
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_millis(self.config.author_start_interval_ms)) => {}
+                _ = cancel.cancelled() => {
+                    drop(permit);
+                    return;
+                }
+            }
+        }
+
+        let _ = sqlx::query(
+            "UPDATE job_authors SET status = 'fetching' WHERE job_id = ? AND author_key = ?",
+        )
+        .bind(job_id)
+        .bind(author_key)
+        .execute(&self.pool)
+        .await;
+
+        let snapshot = tokio::select! {
+            s = fetch_author_profile_snapshot(
+                self.author_client.as_ref(),
+                author_key,
+                seed_uid.as_deref(),
+                seed_username.as_deref(),
+                seed_display.as_deref(),
+            ) => s,
+            _ = cancel.cancelled() => {
+                drop(permit);
+                let _ = sqlx::query(
+                    "UPDATE job_authors SET status = 'pending' WHERE job_id = ? AND author_key = ? AND status = 'fetching'",
+                )
+                .bind(job_id)
+                .bind(author_key)
+                .execute(&self.pool)
+                .await;
+                return;
+            }
+        };
+        drop(permit);
+
+        // Preserve any previously archived non-empty bio and links when a retry fails.
+        let prev: Option<(Option<String>, String)> = sqlx::query_as(
+            "SELECT bio, links_json FROM job_authors WHERE job_id = ? AND author_key = ?",
+        )
+        .bind(job_id)
+        .bind(author_key)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten();
+
+        let (prev_bio, prev_links) = prev.unwrap_or((None, "[]".to_string()));
+        let merged_bio = snapshot
+            .bio
+            .filter(|b| !b.trim().is_empty())
+            .or_else(|| prev_bio.filter(|b| !b.trim().is_empty()));
+        let new_links_json = serde_json::to_string(&snapshot.links).unwrap_or_else(|_| "[]".to_string());
+        let merged_links_json = if snapshot.links.is_empty() && prev_links != "[]" {
+            prev_links
+        } else {
+            new_links_json
+        };
+
+        let _ = sqlx::query(
+            r#"
+            UPDATE job_authors
+            SET tiktok_user_id = COALESCE(?, tiktok_user_id),
+                username = COALESCE(?, username),
+                display_name = COALESCE(?, display_name),
+                bio = ?,
+                profile_url = COALESCE(?, profile_url),
+                verified = COALESCE(?, verified),
+                is_private = ?,
+                links_json = ?,
+                status = ?,
+                source = ?,
+                error_message = ?,
+                archived_at = ?,
+                profile_last_checked_at = ?
+            WHERE job_id = ? AND author_key = ?
+            "#,
+        )
+        .bind(&snapshot.tiktok_user_id)
+        .bind(&snapshot.username)
+        .bind(&snapshot.display_name)
+        .bind(&merged_bio)
+        .bind(&snapshot.profile_url)
+        .bind(snapshot.verified.map(|v| if v { 1i64 } else { 0i64 }))
+        .bind(if snapshot.is_private { 1i64 } else { 0i64 })
+        .bind(&merged_links_json)
+        .bind(snapshot.status.as_str())
+        .bind(&snapshot.source)
+        .bind(&snapshot.error)
+        .bind(&snapshot.archived_at)
+        .bind(&snapshot.profile_last_checked_at)
+        .bind(job_id)
+        .bind(author_key)
+        .execute(&self.pool)
+        .await;
     }
 
     #[allow(clippy::too_many_arguments)]

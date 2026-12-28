@@ -37,6 +37,8 @@ pub struct AppConfig {
     pub comment_retry_backoff_base_secs: u64,
     pub comment_retry_backoff_max_secs: u64,
     pub comment_max_retries: u32,
+    pub max_concurrent_authors: usize,
+    pub author_start_interval_ms: u64,
     pub enable_gpu_encoding: bool,
     pub session_ttl_days: i64,
     pub retention_cleanup_interval_secs: u64,
@@ -133,6 +135,10 @@ impl AppConfig {
         );
         let comment_max_retries =
             parse_clamped_u64("COMMENT_MAX_RETRIES", 3, 0, 6) as u32;
+        let max_concurrent_authors =
+            parse_clamped_usize("MAX_CONCURRENT_AUTHORS", 3, 1, 6);
+        let author_start_interval_ms =
+            parse_clamped_u64("AUTHOR_START_INTERVAL_MS", 300, 0, 5_000);
         let enable_gpu_encoding = std::env::var("ENABLE_GPU_ENCODING")
             .map(|v| !matches!(v.to_lowercase().as_str(), "false" | "0" | "no"))
             .unwrap_or(true);
@@ -184,6 +190,8 @@ impl AppConfig {
             comment_retry_backoff_base_secs,
             comment_retry_backoff_max_secs,
             comment_max_retries,
+            max_concurrent_authors,
+            author_start_interval_ms,
             enable_gpu_encoding,
             session_ttl_days,
             retention_cleanup_interval_secs,
