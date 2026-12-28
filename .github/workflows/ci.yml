@@ -1,0 +1,234 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust:
+    name: Rust check & tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies & build artifacts
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+
+      - name: Verify formatting (advisory until codebase rustfmt baseline is normalized)
+        continue-on-error: true
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (advisory warnings)
+        continue-on-error: true
+        run: cargo clippy --all-targets
+
+      - name: Run unit tests (debug)
+        run: cargo test --locked || cargo test
+
+      - name: Run unit tests (release)
+        run: cargo test --release
+
+      - name: Build production binary
+        run: cargo build --release --bin exit-tiktok
+
+  frontend:
+    name: Frontend & Offline LocalApp
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Verify version consistency
+        run: node scripts/check-version-consistency.mjs
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+
+      - name: Type-check Svelte & TypeScript
+        working-directory: frontend
+        run: npm run check
+
+      - name: Build frontend production bundle
+        working-directory: frontend
+        run: npm run build
+
+      - name: Verify offline LocalApp syntax & zero external dependencies
+        run: node scripts/check-offline-viewer.mjs
+
+  compose-and-scripts:
+    name: Compose, installers & static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Validate Docker Compose files
+        run: |
+          docker compose -f compose.yaml config --quiet
+          docker compose -f docker-compose.example.yml config --quiet
+          docker compose -f docker-compose.yml config --quiet
+
+      - name: Check Linux installer syntax
+        run: bash -n scripts/install-linux.sh
+
+      - name: Check Windows PowerShell installer syntax
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("scripts/install-windows.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors -and $errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.Message }
+            exit 1
+          }
+          Write-Host "PowerShell syntax check PASSED."
+
+      - name: Verify no obvious hardcoded secrets in Compose files
+        run: |
+          ! grep -iE "(token|secret|password|apikey|api_key|bearer|ghp_|sk-)[[:space:]]*[:=]" compose.yaml docker-compose.example.yml docker-compose.yml .env.example
+
+  docker-smoke:
+    name: Docker build & container smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [frontend, compose-and-scripts]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Read authoritative version from Cargo.toml
+        id: version
+        run: |
+          VERSION=$(node -e 'const fs=require("fs");const m=fs.readFileSync("Cargo.toml","utf8").match(/^\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);if(!m)process.exit(1);console.log(m[1]);')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build Docker image (load for smoke testing)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: exit-tiktok:ci
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+            REVISION=${{ github.sha }}
+            CREATED=${{ github.event.head_commit.timestamp || '' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke-test container startup, health, DB, auth, and tools
+        env:
+          EXPECTED_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          DATA_DIR="$(mktemp -d)"
+          sudo chown -R 1000:1000 "$DATA_DIR"
+
+          docker run -d --name exit-tiktok-ci \
+            -p 127.0.0.1:18080:8080 \
+            -v "$DATA_DIR:/data" \
+            -e COOKIE_SECURE=false \
+            -e PUBLIC_ORIGIN=http://127.0.0.1:18080 \
+            -e ENABLE_GPU_ENCODING=false \
+            exit-tiktok:ci
+
+          trap 'docker logs exit-tiktok-ci || true; docker rm -f exit-tiktok-ci || true; rm -rf "$DATA_DIR"' EXIT
+
+          # Wait for /api/health
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/api/health > /tmp/health.json 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          cat /tmp/health.json
+          jq -e --arg v "$EXPECTED_VERSION" '.status == "ok" and .database == true and .service == "exit-tiktok" and .version == $v' /tmp/health.json
+
+          # Verify SQLite DB initialized on mounted persistent storage
+          test -f "$DATA_DIR/database/exit-tiktok.db"
+
+          # Verify bundled frontend, offline LocalApp assets, and CLI tools
+          docker exec exit-tiktok-ci test -f /app/frontend/dist/index.html
+          docker exec exit-tiktok-ci test -f /app/offline-viewer/index.html
+          docker exec exit-tiktok-ci test -f /app/offline-viewer/assets/js/app.js
+          docker exec exit-tiktok-ci test -f /app/offline-viewer/assets/js/authors.js
+          docker exec exit-tiktok-ci test -f /app/offline-viewer/assets/js/stats.js
+          docker exec exit-tiktok-ci test -f /app/offline-viewer/assets/js/linktree_stats.js
+          docker exec exit-tiktok-ci test -f /app/offline-viewer/assets/js/theme.js
+          docker exec exit-tiktok-ci yt-dlp --version
+          docker exec exit-tiktok-ci ffmpeg -version | head -n 1
+          docker exec exit-tiktok-ci ffprobe -version | head -n 1
+
+          # Verify account registration + login + authenticated session endpoints
+          curl -fsS -c /tmp/cookies.txt -X POST http://127.0.0.1:18080/api/auth/register \
+            -H 'Content-Type: application/json' \
+            -H 'Origin: http://127.0.0.1:18080' \
+            -d '{"login":"citestuser","password":"ci-test-password-123"}' > /dev/null
+          curl -fsS -b /tmp/cookies.txt http://127.0.0.1:18080/api/auth/me | jq -e '.login == "citestuser"'
+          curl -fsS -b /tmp/cookies.txt http://127.0.0.1:18080/api/profiles/recent > /dev/null
+          curl -fsS -b /tmp/cookies.txt http://127.0.0.1:18080/api/jobs > /dev/null
+          curl -fsS -b /tmp/cookies.txt http://127.0.0.1:18080/api/metrics/pipeline > /dev/null
+
+          # Verify unauthenticated API access is rejected
+          code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:18080/api/jobs)
+          test "$code" = "401"
+
+          echo "Docker container smoke test PASSED."
+
+  security:
+    name: Security & secret scanning (advisory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Secret scan with Gitleaks
+        continue-on-error: true
+        uses: gitleaks/gitleaks-action@dcedce43c6f43de0b836d1fe38946645c9c638dc # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Vulnerability scan (Trivy filesystem)
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78 # master
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          exit-code: "0"
+          format: table

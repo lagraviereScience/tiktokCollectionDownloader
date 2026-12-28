@@ -1,0 +1,110 @@
+# Exit TikTok — Public Installation Docker Compose File (GHCR)
+#
+# Runs Exit TikTok as a Linux container on Linux or Windows (Docker Desktop + WSL2).
+# No Rust, Node.js, Python, or FFmpeg installation is required on the host.
+#
+# Quick start:
+#   cp .env.example .env
+#   docker compose pull
+#   docker compose up -d
+#   # Open http://localhost:8080
+#
+# Optional NVIDIA GPU acceleration (Linux + NVIDIA Container Toolkit):
+#   Uncomment the `runtime: nvidia`, `NVIDIA_VISIBLE_DEVICES`, and
+#   `NVIDIA_DRIVER_CAPABILITIES` lines below and set ENABLE_GPU_ENCODING=true.
+#   Without a GPU, Exit TikTok runs cleanly using CPU encoding (libx264).
+#
+# Note: This file is the generic public deployment file. For a reverse-proxy
+# (Traefik / Portainer) deployment, see docker-compose.example.yml.
+
+name: exit-tiktok
+
+services:
+  exit-tiktok:
+    image: ghcr.io/lagravierescience/tiktokcollectiondownloader:${EXIT_TIKTOK_VERSION:-0.16.0}
+    container_name: exit-tiktok
+    restart: unless-stopped
+    user: "1000:1000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Optional GPU acceleration on Linux with NVIDIA Container Toolkit:
+    # runtime: nvidia
+    ports:
+      # Bound to localhost by default so the app is not accidentally exposed on
+      # your LAN/internet without a TLS reverse proxy. Override BIND_HOST=0.0.0.0
+      # only if you intentionally manage firewalling and HTTPS yourself.
+      - "${BIND_HOST:-127.0.0.1}:${HOST_PORT:-8080}:8080"
+    environment:
+      # TCP host:port the Axum server listens on inside the container.
+      BIND_ADDR: "0.0.0.0:8080"
+      # Persistent storage root inside the container (SQLite DB + job workspaces).
+      DATA_DIR: "/data"
+      # Built Svelte frontend and self-contained offline viewer (baked into image).
+      FRONTEND_DIR: "/app/frontend/dist"
+      OFFLINE_VIEWER_DIR: "/app/offline-viewer"
+      # Keep "true" when served over HTTPS. Set "false" for plain http://localhost.
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      # Exact external URL users open (prevents cross-origin CSRF).
+      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-http://localhost:8080}"
+      # Optional GPU acceleration (requires NVIDIA Container Toolkit + runtime: nvidia).
+      ENABLE_GPU_ENCODING: "${ENABLE_GPU_ENCODING:-false}"
+      # NVIDIA_VISIBLE_DEVICES: "all"
+      # NVIDIA_DRIVER_CAPABILITIES: "compute,video,utility"
+      # Global concurrency (across all users/jobs) — except DISCOVERY (per job).
+      MAX_CONCURRENT_JOBS: "${MAX_CONCURRENT_JOBS:-4}"
+      MAX_CONCURRENT_DISCOVERY: "${MAX_CONCURRENT_DISCOVERY:-4}"
+      MAX_CONCURRENT_DOWNLOADS: "${MAX_CONCURRENT_DOWNLOADS:-10}"
+      MAX_CONCURRENT_DOWNLOADS_PER_ORIGIN: "${MAX_CONCURRENT_DOWNLOADS_PER_ORIGIN:-6}"
+      COMPRESSION_MAX_CONCURRENCY: "${COMPRESSION_MAX_CONCURRENCY:-8}"
+      COMPRESSION_MIN_CONCURRENCY: "${COMPRESSION_MIN_CONCURRENCY:-0}"
+      CPU_HIGH_WATERMARK: "${CPU_HIGH_WATERMARK:-75}"
+      CPU_CRITICAL_WATERMARK: "${CPU_CRITICAL_WATERMARK:-92}"
+      GPU_HIGH_WATERMARK: "${GPU_HIGH_WATERMARK:-80}"
+      GPU_CRITICAL_WATERMARK: "${GPU_CRITICAL_WATERMARK:-95}"
+      RESOURCE_MONITOR_INTERVAL_SECONDS: "${RESOURCE_MONITOR_INTERVAL_SECONDS:-5}"
+      RESOURCE_RECOVERY_INTERVAL_SECONDS: "${RESOURCE_RECOVERY_INTERVAL_SECONDS:-15}"
+      DOWNLOAD_START_INTERVAL_MS: "${DOWNLOAD_START_INTERVAL_MS:-150}"
+      DOWNLOAD_RETRY_BACKOFF_BASE_SECONDS: "${DOWNLOAD_RETRY_BACKOFF_BASE_SECONDS:-2}"
+      DOWNLOAD_RETRY_BACKOFF_MAX_SECONDS: "${DOWNLOAD_RETRY_BACKOFF_MAX_SECONDS:-60}"
+      DOWNLOAD_MAX_RETRIES: "${DOWNLOAD_MAX_RETRIES:-3}"
+      YTDLP_CONCURRENT_FRAGMENTS: "${YTDLP_CONCURRENT_FRAGMENTS:-1}"
+      # Comment extraction (global concurrency 1..=32; global pacing ms).
+      MAX_CONCURRENT_COMMENTS: "${MAX_CONCURRENT_COMMENTS:-4}"
+      COMMENT_START_INTERVAL_MS: "${COMMENT_START_INTERVAL_MS:-250}"
+      COMMENT_PAGE_SIZE: "${COMMENT_PAGE_SIZE:-50}"
+      COMMENT_MAX_ROOT_PAGES: "${COMMENT_MAX_ROOT_PAGES:-500}"
+      COMMENT_MAX_REPLY_PAGES: "${COMMENT_MAX_REPLY_PAGES:-100}"
+      COMMENT_RETRY_BACKOFF_BASE_SECONDS: "${COMMENT_RETRY_BACKOFF_BASE_SECONDS:-2}"
+      COMMENT_RETRY_BACKOFF_MAX_SECONDS: "${COMMENT_RETRY_BACKOFF_MAX_SECONDS:-60}"
+      COMMENT_MAX_RETRIES: "${COMMENT_MAX_RETRIES:-3}"
+      # Author profile extraction (global concurrency 1..=6; pacing ms).
+      MAX_CONCURRENT_AUTHORS: "${MAX_CONCURRENT_AUTHORS:-3}"
+      AUTHOR_START_INTERVAL_MS: "${AUTHOR_START_INTERVAL_MS:-300}"
+      # Sessions, 24-hour artifact cleanup check interval, UI history & logs.
+      SESSION_TTL_DAYS: "${SESSION_TTL_DAYS:-30}"
+      RETENTION_CLEANUP_INTERVAL_SECS: "${RETENTION_CLEANUP_INTERVAL_SECS:-600}"
+      MAX_RECENT_PROFILES: "${MAX_RECENT_PROFILES:-20}"
+      RUST_LOG: "${RUST_LOG:-exit_tiktok=info,tower_http=info}"
+    volumes:
+      # Named Docker volume works reliably on both Linux and Windows WSL2 without
+      # host UID/GID permission issues. To use a bind mount instead, replace
+      # `exit_tiktok_data` with `./data` (on Linux ensure UID/GID 1000:1000 owns it).
+      - exit_tiktok_data:/data
+    mem_limit: 4g
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  exit_tiktok_data:

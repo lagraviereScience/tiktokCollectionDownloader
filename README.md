@@ -1,58 +1,196 @@
 # Exit TikTok
 
-Self-hosted web application that lets users archive selected public TikTok Collections into a single ZIP file with a completely offline, self-contained video viewer.
+**Exit TikTok** is a self-hosted web application that lets you archive selected public TikTok Collections into a single ZIP file—complete with videos, text comments/replies, creator biographies, Linktree research datasets, and a **100% offline viewer** (`LocalApp`).
+
+All dependencies (Rust backend, Svelte frontend, `yt-dlp`, `ffmpeg`, `ffprobe`) live inside a **Linux Docker container**. You do **not** need to install Rust, Node.js, Python, or FFmpeg on your host machine.
+
+---
 
 ## Features
 
-- **Simple accounts** — login + password only (6–255 characters, no complexity rules, Argon2id hashing, HTTP-only session cookies, CSRF origin verification, rate limiting).
-- **Real public Collection discovery** — discovers public Collections via TikTok profile metadata (`__UNIVERSAL_DATA_FOR_REHYDRATION__`) and `/api/user/collection_list/`, then enumerates and downloads videos using `yt-dlp`'s `tiktok:collection` extractor. No headless Chromium or personal TikTok login required.
-- **Encoding profiles, H.264 compatibility mode & hard per-video size limit** — `Original (no compression)` default, `As is`, `Normal`, and `Aggressive` modes, optional **Avoid H.265 (maximum compatibility)** (prefers H.264/AVC and converts HEVC/non-H.264 to H.264 `yuv420p` preserving full resolution and aspect ratio), plus an optional hard per-video ceiling in decimal MB (`1 MB = 1,000,000 bytes`) enforced via FFprobe + audio-priority encoding + byte-size verification.
-- **Persistent asynchronous jobs, unified progress & 3-act miner animation** — SQLite-backed worker queue that starts downloading videos and fetching comments as soon as each Collection is discovered (without waiting for all Collections). Unified monotonic progress covers video processing, comment extraction/replies, and ZIP packaging/validation — never reaching `100%` until the final ZIP is written, reopened, validated, and atomically published. Live SSE progress drives an articulated girl miner rig, striped ZIP packaging bar, gold-nugget-to-ZIP morph, and cart-pushing mine exit.
-- **Remembered TikTok profiles & accessible autocomplete** — each registered user's valid submitted TikTok profile URLs are normalized, deduplicated, and stored per account in SQLite (up to `MAX_RECENT_PROFILES`, default `20`, most recently used first, cascade-deleted with the account). Focusing the input opens a WAI-ARIA APG combobox (`ArrowUp`/`ArrowDown`/`Enter`/`Escape`/`Tab`) with live filtering, discreet per-entry removal, and inline two-step clear history.
-- **WCAG 2.2 AA accessibility hardening** — skip-to-content links, high-contrast dark & light tokens (`>= 4.5:1` text, `>= 3.0:1` control borders), keyboard-operable radio cards & tabs, modal focus trapping & background `inert` in the offline viewer, live status announcements, target-size minimums, `prefers-reduced-motion` support, and full audit report in [docs/ACCESSIBILITY_AUDIT.md](docs/ACCESSIBILITY_AUDIT.md).
-- **Built-in Help & Free Software credits** — top-right **Help** guide and footer **This Was Made Possible With Free Software** page with verified official project links and licenses.
-- **Streaming ZIP archives** — per-Collection folders, sanitized unique filenames, `manifest.json`, and HTTP Range-capable downloads (`206 Partial Content`).
-- **Text comments & replies archiving (enabled by default)** — preserves publicly accessible text comments and nested replies from arbitrary public TikTok videos alongside the videos using a modular pure-Rust `CommentProvider` (`src/comments/`), bounded global `CommentScheduler`, cursor pagination, text-only filtering (omitting image/GIF/sticker attachments and profile pictures), atomic `comments/<video_id>.json` storage, and strict failure isolation so comment errors never fail video downloads.
-- **Author profile archiving & ReplicatedBio (`v0.12.0` / `v0.14.0`)** — extracts each unique creator's public TikTok profile once per archive (deduplicated by numeric TikTok user ID or normalized handle via bounded SSRF-safe HTTP), storing biography text, profile URL, public links, and expanded Linktree/Beacons/Bio.site/Carrd links inside centralized `authors/<author_id>.json` and lazy classic `authors/<author_id>.js` scripts without ever failing video downloads on profile/Linktree errors. Clicking any creator name anywhere in LocalApp opens their offline **ReplicatedBio** view, now enriched with structured Linktree platform/category/confidence/domain/group/duplicate badges and SHA-256 provenance.
-- **Linktree structured research engine & longitudinal snapshots (`v0.14.0` / `v0.15.0`)** — modular `src/linktree/` package verified live with Rust `reqwest 0.12` (`rustls-tls`) returning `HTTP 200 OK` from Linktree with zero stealth or TLS spoofing. Features 5-strategy parsing (`__NEXT_DATA__`, raw JSON import with schema validation, balanced-brace hydration JSON, JSON-LD `@graph`/`significantLink`/`sameAs`, semantic HTML with script/style stripping & order-independent attributes), explicit completeness diagnostics (`strategies_attempted`, `truncated`, `notes` vs `warnings`, password-protection detection), **full Mozilla Public Suffix List** (`psl = "2"`), 35+ platform classification registry with `CLASSIFIER_VERSION` & offline `reclassify_link_record()`, bounded LRU+TTL cache with singleflight request coalescing & working conditional `ETag`/`Last-Modified` (`304 Not Modified`), 11-state missing-data status model (including `not_found` for `404`/`410`), append-only SQLite tables (`linktree_snapshots` + `linktree_links`), crash-recoverable `job_authors.linktree_status`, single-fetch deduplication, and hardened manual import (`POST /api/linktree/import`). Archives bundle RFC 4180 CRLF formula-safe, pseudonymized-by-default `research/{authors.csv,linktree_profiles.csv,linktree_links.csv,platform_summary.csv,data_dictionary.json,linktree_dataset.json,linktree_dataset.js}` (`schema_version: 4` / `schemaVersion: 3`).
-- **Your Statistics dashboard inside LocalApp (`v0.12.0` / `v0.14.0`)** — explores archived Collections completely offline across 8 sections (**Overview**, **Timeline & Activity**, **Authors & Accounts** with Author × Collection heatmap matrix, **Collections**, **Themes & Topics** transparently inferred locally, **Hashtags & Keywords** with co-occurrence pairs, **Content & Storage Insights**, and **Linktree & External Presence** with explicit denominators, missing-data breakdown, platform co-occurrence, position analysis, duplicate retention, longitudinal diffs, and local Blob CSV/JSON/Data-Dictionary exports with pseudonymization ON by default).
-- **Fully offline viewer inside every ZIP (automatic zero-click startup)** — extract the ZIP and double-click `index.html`: LocalApp loads `./archive-index.js` directly (no folder picker, no drag-and-drop, no server, no internet) and streams videos directly via relative `<video src="./collections/...">` paths with zero file copying or full-file memory buffering. Comments lazy-load via classic `./comments/<video_id>.js` scripts (`./comments/<video_id>.json` and `manifest.json` are preserved for interoperability). An optional top-right **Menu** (**Open another archive...**, **About this archive**, **Help**) preserves folder selection and drag-and-drop for switching archives or opening older ZIPs.
+- **Simple accounts** — Login + password (6–255 characters, Argon2id hashing, HttpOnly `SameSite=Lax` cookies, CSRF origin verification, rate limiting).
+- **Public Collection discovery & parallel archiving** — Discovers public Collections via profile metadata and downloads videos using `yt-dlp` (no personal TikTok login or headless Chromium required).
+- **Encoding options & hard size limits** — Defaults to `Original (no compression)`, with `As is`, `Normal`, `Aggressive`, optional **Avoid H.265 (H.264 compatibility)**, and optional per-video MB ceilings.
+- **Comments & replies (enabled by default)** — Archives public text comments and nested replies alongside videos (media-only attachments omitted), running concurrently with downloads.
+- **Author profiles & ReplicatedBio** — Deduplicates creators and archives public biographies and expanded link-aggregator pages (Linktree, Beacons, Bio.site, Carrd) with a full Mozilla Public Suffix List (`psl = "2"`) classifier and longitudinal snapshot tracking.
+- **Automatic offline viewer & Your Statistics** — Extract the ZIP and double-click `index.html`: Collections, comments, **ReplicatedBio**, and 8 interactive statistics sections load automatically from `./archive-index.js` with zero internet connection and zero external CDNs.
+- **24-hour artifact retention** — Downloaded files and ZIP archives are automatically cleaned up 24 hours after job completion while preserving your account and job history.
+- **Remembered profiles & WCAG 2.2 AA accessibility** — Per-user profile URL autocomplete, dark/light themes, keyboard navigation, and screen-reader support.
 
-## Stack
+---
 
-- Backend: Rust (`axum`, `tokio`, `sqlx`/SQLite, `argon2`, `reqwest`, `zip`)
-- Main frontend: Svelte 5 + TypeScript + Vite
-- Offline viewer: Self-contained HTML / CSS / JavaScript (zero dependencies)
-- Media tools: `yt-dlp` (with `curl_cffi`), `ffmpeg`, `ffprobe`
-- Deployment: Docker multi-stage build, Docker Compose (`pull_policy: never`), Portainer, Traefik (`https://tiktok.kouskous.stream`)
+## Requirements
 
-## Persistent data
+- **Host OS:** Linux (x86_64) or Windows 10/11 (x86_64) with WSL2 + Docker Desktop.
+- **Container OS:** Linux containers (`linux/amd64`). *There is no native Windows binary; Windows runs the Linux container via Docker Desktop + WSL2.*
+- **Software:** Docker Engine + Compose plugin (Linux) or Docker Desktop (Windows).
+- **Resources:** 2+ GB RAM recommended (`mem_limit: 4g` default) and sufficient disk space for temporary archives.
 
-Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` mounted at `/data`.
+> **Note:** If the GHCR package is currently set to private, sign in first with `docker login ghcr.io` using a GitHub token with `read:packages`.
 
-```text
-/data/
-├── database/exit-tiktok.db
-├── users/<user-id>/jobs/<job-id>/{downloads,processed,comments,manifest}/archive.zip
-├── temporary/
-└── configuration/
-```
+---
 
-## Build & Deploy
+## Installation on Linux
+
+### 1. Install Docker Engine & Compose plugin
+
+Follow the official instructions for your distribution: https://docs.docker.com/engine/install/  
+Verify Docker is running:
 
 ```bash
-# Build local production image (runs Rust unit tests in builder stage)
-docker build -t exit-tiktok:0.15.0 .
-
-# Deploy via Portainer using docker-compose.yml (pull_policy: never, no build directive)
+docker --version
+docker compose version
+docker info
 ```
 
-## Documentation
+### 2. Quick install (recommended)
 
-- [Architecture](docs/ARCHITECTURE.md)
-- [Accessibility Audit (WCAG 2.2 AA)](docs/ACCESSIBILITY_AUDIT.md)
-- [Encoding & Max File Size](docs/ENCODING.md)
+```bash
+curl -fsSL https://github.com/lagraviereScience/tiktokCollectionDownloader/releases/latest/download/install-linux.sh | bash
+```
+
+### 3. Manual Docker Compose install
+
+```bash
+mkdir exit-tiktok
+cd exit-tiktok
+
+curl -fsSLO https://github.com/lagraviereScience/tiktokCollectionDownloader/releases/latest/download/compose.yaml
+curl -fsSLO https://github.com/lagraviereScience/tiktokCollectionDownloader/releases/latest/download/.env.example
+
+cp .env.example .env
+# Review .env if you want to change the port, public URL, or concurrency settings.
+
+docker compose pull
+docker compose up -d
+docker compose logs -f
+```
+
+Open **http://localhost:8080** in your browser.
+
+### Optional NVIDIA GPU acceleration (Linux)
+
+CPU encoding (`libx264`) works out of the box with no GPU required. To enable optional hardware `h264_nvenc` encoding on supported NVIDIA GPUs:
+
+1. Install **NVIDIA Container Toolkit** on the Linux host: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
+2. In `compose.yaml`, uncomment `runtime: nvidia`, `NVIDIA_VISIBLE_DEVICES: "all"`, and `NVIDIA_DRIVER_CAPABILITIES: "compute,video,utility"`.
+3. In `.env`, set `ENABLE_GPU_ENCODING=true`.
+4. Recreate the container: `docker compose up -d`.
+
+If NVENC is unavailable or fails at runtime, Exit TikTok falls back automatically to CPU `libx264`.
+
+---
+
+## Installation on Windows (PowerShell + WSL2 + Docker Desktop)
+
+Exit TikTok runs inside a **Linux container** using Docker Desktop on WSL2. No development tools are needed on Windows.
+
+### 1. Enable WSL2 & install Docker Desktop
+
+1. Open **PowerShell as Administrator** and run (if WSL2 is not yet installed):
+   ```powershell
+   wsl --install
+   ```
+   Restart Windows if prompted.
+2. Install **Docker Desktop for Windows**: https://docs.docker.com/desktop/install/windows-install/
+3. Open Docker Desktop, confirm **Settings → General → Use the WSL 2 based engine** is enabled, and verify it is running **Linux containers** (right-click the tray icon — it should show *Switch to Windows containers…*).
+
+### 2. Quick install (recommended)
+
+```powershell
+Invoke-WebRequest -Uri "https://github.com/lagraviereScience/tiktokCollectionDownloader/releases/latest/download/install-windows.ps1" -OutFile install-windows.ps1
+.\install-windows.ps1
+```
+
+### 3. Manual PowerShell install
+
+```powershell
+New-Item -ItemType Directory -Force -Path .\exit-tiktok | Out-Null
+Set-Location .\exit-tiktok
+
+Invoke-WebRequest -Uri "https://github.com/lagraviereScience/tiktokCollectionDownloader/releases/latest/download/compose.yaml" -OutFile compose.yaml
+Invoke-WebRequest -Uri "https://github.com/lagraviereScience/tiktokCollectionDownloader/releases/latest/download/.env.example" -OutFile .env.example
+
+Copy-Item .env.example .env
+docker compose pull
+docker compose up -d
+docker compose logs -f
+```
+
+Open **http://localhost:8080** in your browser.
+
+### GPU support on Windows
+
+NVENC inside Docker Desktop + WSL2 has **not** been tested on a real Windows host for Exit TikTok. Leave `ENABLE_GPU_ENCODING=false` (the default in `compose.yaml`) so encoding uses reliable CPU `libx264` fallback.
+
+---
+
+## Configuration
+
+Every environment variable is documented inline in [compose.yaml](compose.yaml), [.env.example](.env.example), and [docker-compose.example.yml](docker-compose.example.yml) (reverse-proxy/Traefik template).
+
+Key settings:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `EXIT_TIKTOK_VERSION` | `0.16.0` | GHCR image version tag to pull |
+| `BIND_HOST` / `HOST_PORT` | `127.0.0.1` / `8080` | Localhost-only binding by default |
+| `COOKIE_SECURE` | `false` (`compose.yaml`) / `true` (HTTPS) | Set `true` behind HTTPS |
+| `PUBLIC_ORIGIN` | `http://localhost:8080` | Exact URL users visit (CSRF protection) |
+| `ENABLE_GPU_ENCODING` | `false` (`compose.yaml`) | Optional NVIDIA NVENC encoding |
+| `MAX_CONCURRENT_COMMENTS` | `4` (range `1..=32`) | Global concurrent comment extractions |
+| `COMMENT_START_INTERVAL_MS` | `250` | Global gap (ms) between comment API requests |
+
+---
+
+## Starting, Stopping, Updating & Backups
+
+```bash
+# View logs
+docker compose logs -f
+
+# Stop / restart
+docker compose stop
+docker compose up -d
+
+# Check health & running version
+curl http://127.0.0.1:8080/api/health
+
+# Update to a newer release
+# 1. Update EXIT_TIKTOK_VERSION in .env (e.g., 0.16.1)
+docker compose pull
+docker compose up -d
+```
+
+**Persistent data & backups:**
+- By default, `compose.yaml` stores data in the Docker named volume `exit_tiktok_data` mounted at `/data` (contains `database/exit-tiktok.db`, user workspaces, and archives).
+- To back up the named volume cleanly:
+  ```bash
+  docker compose stop
+  docker run --rm -v exit-tiktok_exit_tiktok_data:/data -v "$(pwd):/backup" alpine \
+    tar czf /backup/exit-tiktok-backup.tar.gz -C /data .
+  docker compose start
+  ```
+
+---
+
+## Troubleshooting
+
+- **Browser won't stay logged in over plain HTTP:** Ensure `COOKIE_SECURE=false` and `PUBLIC_ORIGIN` matches the exact URL in your address bar (e.g., `http://localhost:8080`).
+- **Port 8080 already in use:** Change `HOST_PORT` (and `PUBLIC_ORIGIN`) in `.env` and run `docker compose up -d`.
+- **Docker permission denied on Linux:** Run with `sudo` or add your user to the `docker` group.
+- **Image pull denied (`unauthorized`):** The GHCR package may be private—run `docker login ghcr.io` or switch the package visibility to Public in GitHub.
+
+---
+
+## Releases & Documentation
+
+- [GitHub Releases](https://github.com/lagraviereScience/tiktokCollectionDownloader/releases)
 - [User Guide](docs/USER_GUIDE.md)
+- [CI/CD & Releasing](docs/RELEASING.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Encoding & Max File Size](docs/ENCODING.md)
+- [Accessibility Audit (WCAG 2.2 AA)](docs/ACCESSIBILITY_AUDIT.md)
 - [Agent Handoff](TAKEOVER.MD)
 
 ## Legal notice

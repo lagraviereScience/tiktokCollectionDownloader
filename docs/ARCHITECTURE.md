@@ -23,6 +23,11 @@ flowchart LR
 - Strict URL allow-listing prevents SSRF and arbitrary URL downloads; `yt-dlp` and `ffmpeg` always invoked via explicit argument lists (no shell).
 - Every job and ZIP endpoint filters strictly by `user_id` ownership.
 
+## Runtime Versioning & CI/CD
+- `Cargo.toml` (`[package].version`) is the authoritative version source (verified against `frontend/package.json` and release tags by `scripts/check-version-consistency.mjs`).
+- `GET /api/health` returns `{"status":"ok","database":true,"service":"exit-tiktok","version":"<CARGO_PKG_VERSION>"}`.
+- GitHub Actions pipelines live in `.github/workflows/{ci,release,deploy-production}.yml` with Dependabot in `.github/dependabot.yml`; full details are in [docs/RELEASING.md](RELEASING.md).
+
 ## Persistent Job Lifecycle
 
 ```mermaid

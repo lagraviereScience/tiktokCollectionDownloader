@@ -12,7 +12,7 @@ Mandatory stack implemented:
 - Deployment: Multi-stage Docker image (`exit-tiktok:0.15.1`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `211` (`media_tiktok_exittiktok`, migrated from `209`/`exit-tiktok`), existing Traefik (`https://tiktok.kouskous.stream`)
 
 ## B. Current project status
-- Overall status: Deployed & live (`exit-tiktok:0.15.1` healthy)
+- Overall status: Deployed & live (`exit-tiktok:0.15.1` healthy in production; `v0.16.0` CI/CD & release system added to repo)
 - Current phase: v0.15.0 comprehensive quality, maturity, security, PSL, research-integrity, and production-polish release deployed and verified live
 - Main frontend: Unchanged from `0.10.0` (WCAG 2.2 AA hardened, `impeccable detect` returns `[]`)
 - Backend: Fixed all 4 CRITICAL and 12 HIGH findings from independent `rust-reviewer` + `security-reviewer` audits: live Rust `reqwest` Linktree verification (`200 OK`), full Mozilla PSL (`psl = "2"`), nonced `rekey_snapshot()`, bounded LRU+TTL singleflight cache with working conditional GET/`304`, parser completeness truthfulness + memory-amplification caps, `not_found` status, single-fetch Linktree dedup, `job_authors.linktree_status` crash recovery, batched SQLite loader, `handle:`→`id:` alias reconciliation, formula-safe CRLF exports + honest pseudonymization, hardened `POST /api/linktree/import` (CSRF/auth/rate-limit before JSON parse, 4 MiB route cap, `spawn_blocking`), CSP+HSTS headers, symlink/Windows/bidi ZIP safety; `69/69` release unit tests passing
@@ -46,7 +46,7 @@ Mandatory stack implemented:
   - Completely self-contained zero-network viewer bundled into every ZIP (`index.html`, `README.txt`, `assets/css/app.css`, `assets/js/app.js`).
   - File System Access API (`showDirectoryPicker`) + `webkitdirectory` fallback, dark/light themes, Collection grid, searchable/sortable table, vertical TikTok-style player (wheel scroll, mobile touch swipe, keyboard controls, `URL.revokeObjectURL` cleanup).
 - **Infrastructure & Docs**:
-  - `Dockerfile`, `docker-compose.yml` (documented production stack), `docker-compose.example.yml` (generic documented reference template), `README.md`, `docs/ARCHITECTURE.md`, `docs/ENCODING.md`, `docs/USER_GUIDE.md`.
+  - `Dockerfile` (OCI labels + `npm ci`), `.dockerignore`, `compose.yaml` (public GHCR install), `.env.example`, `docker-compose.yml` (documented production stack), `docker-compose.example.yml` (Traefik/Portainer reference template), `.github/workflows/{ci,release,deploy-production}.yml`, `.github/dependabot.yml`, `scripts/{install-linux.sh,install-windows.ps1,check-offline-viewer.mjs,check-version-consistency.mjs}`, `README.md`, `docs/RELEASING.md`, `docs/ARCHITECTURE.md`, `docs/ENCODING.md`, `docs/USER_GUIDE.md`.
 
 ## E. Technical architecture
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). No headless Chromium is required. Container runs non-root (`1000:1000`), `cap_drop: [ALL]`, `no-new-privileges:true`, persistent `/data` bind mount.

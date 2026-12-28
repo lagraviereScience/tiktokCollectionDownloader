@@ -1,8 +1,8 @@
 # Stage 1: Build Svelte 5 + TypeScript frontend
 FROM node:22-alpine AS frontend-builder
 WORKDIR /src/frontend
-COPY frontend/package.json ./
-RUN npm install --no-audit --no-fund
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
@@ -14,8 +14,21 @@ COPY src/ ./src/
 RUN cargo test --release
 RUN cargo build --release --bin exit-tiktok
 
-# Stage 3: Minimal production runtime with FFmpeg, FFprobe, and latest yt-dlp
+# Stage 3: Minimal production runtime with FFmpeg, FFprobe, and pinned yt-dlp
 FROM debian:bookworm-slim AS runtime
+
+ARG VERSION="0.16.0"
+ARG REVISION="unknown"
+ARG CREATED="unknown"
+
+LABEL org.opencontainers.image.title="Exit TikTok" \
+      org.opencontainers.image.description="Self-hosted TikTok Collection archiver with offline LocalApp viewer" \
+      org.opencontainers.image.source="https://github.com/lagraviereScience/tiktokCollectionDownloader" \
+      org.opencontainers.image.url="https://github.com/lagraviereScience/tiktokCollectionDownloader" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.created="${CREATED}"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -48,7 +61,7 @@ ENV BIND_ADDR=0.0.0.0:8080 \
     FRONTEND_DIR=/app/frontend/dist \
     OFFLINE_VIEWER_DIR=/app/offline-viewer \
     COOKIE_SECURE=true \
-    PUBLIC_ORIGIN=https://tiktok.kouskous.stream \
+    PUBLIC_ORIGIN="" \
     YTDLP_BIN=/usr/local/bin/yt-dlp \
     FFMPEG_BIN=/usr/bin/ffmpeg \
     FFPROBE_BIN=/usr/bin/ffprobe \
