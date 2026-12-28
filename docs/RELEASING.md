@@ -80,7 +80,7 @@ For pre-release testing without updating `latest`, tag e.g. `v0.16.0-rc.1`.
 
 Each release attaches:
 - `compose.yaml` — generic public Compose file pinned to the release version
-- `.env.example` — documented environment template pinned to the release version
+- `env.example` — documented environment template (no leading dot so GitHub Releases preserves its exact filename; save locally as `.env.example` / `.env`)
 - `install-linux.sh` / `install-windows.ps1` — Linux and Windows installation helpers
 - `USER_GUIDE.md` / `RELEASING.md`
 - `exit-tiktok-sbom.spdx.json` — SPDX JSON Software Bill of Materials generated from the published digest
@@ -95,11 +95,13 @@ sha256sum -c SHA256SUMS.txt
 
 Build provenance attestation uses `actions/attest-build-provenance` (soft-failed on private repositories without attestation entitlements; fully enforced on public repositories or supported GitHub plans).
 
-## 6. Manual GitHub Settings Required (One-Time Setup)
+## 6. Repository, GHCR & GitHub CLI Status
 
-1. **GHCR Package Visibility:** On GitHub, open **Packages → `tiktokcollectiondownloader` → Package settings → Change visibility → Public** if users should pull without `docker login ghcr.io`. (The repository is currently private.)
-2. **GitHub Actions Permissions:** Ensure **Settings → Actions → General → Workflow permissions** allows reading contents and writing packages when needed (workflows declare least-privilege permissions per job).
-3. **Production Environment (optional automated deploy):** Create **Settings → Environments → `production`**, add required reviewers, and configure these environment secrets:
+- **Repository visibility:** `PUBLIC` (`https://github.com/lagraviereScience/tiktokCollectionDownloader`)
+- **GHCR package visibility:** `public` (`ghcr.io/lagravierescience/tiktokcollectiondownloader`) — anonymous `docker pull` verified without authentication.
+- **GitHub CLI (`gh`):** Official `gh v2.108.0` installed at `~/.local/bin/gh` (SHA-256 verified against `checksums.txt`), authenticated as `lagraviereScience` via OAuth device flow (`--git-protocol ssh --skip-ssh-key --scopes write:packages,read:packages,workflow`). Git transport uses the existing SSH key (`SHA256:Er0nv5YoNUmzG/XK0fETQXgbQjY8hvIhehfrczYYios`).
+- **Common commands:** `gh run list`, `gh run view <id>`, `gh release list`, `gh release view <tag>`, `gh api /user/packages/container/tiktokcollectiondownloader`.
+- **Production Environment (optional automated deploy):** Create **Settings → Environments → `production`**, add required reviewers, and configure these environment secrets:
    - `PORTAINER_URL` (must be reachable from the runner — e.g., via VPN or self-hosted runner; `http://localhost:9999` is not reachable from GitHub-hosted runners)
    - `PORTAINER_API_TOKEN`
    - `PORTAINER_ENDPOINT_ID` (currently `6`)

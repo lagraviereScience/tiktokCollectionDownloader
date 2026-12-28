@@ -44,7 +44,7 @@ try {
 
     Write-Host "==> Downloading release files from $BaseUrl ..."
     Invoke-WebRequest -Uri "$BaseUrl/compose.yaml" -OutFile "compose.yaml" -UseBasicParsing
-    Invoke-WebRequest -Uri "$BaseUrl/.env.example" -OutFile ".env.example" -UseBasicParsing
+    Invoke-WebRequest -Uri "$BaseUrl/env.example" -OutFile ".env.example" -UseBasicParsing
 
     if (-not (Test-Path ".env")) {
         Copy-Item ".env.example" ".env"

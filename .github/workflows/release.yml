@@ -213,7 +213,7 @@ jobs:
           set -euo pipefail
           mkdir -p release-assets
           cp compose.yaml release-assets/compose.yaml
-          cp .env.example release-assets/.env.example
+          cp .env.example release-assets/env.example
           cp scripts/install-linux.sh release-assets/install-linux.sh
           cp scripts/install-windows.ps1 release-assets/install-windows.ps1
           cp docs/USER_GUIDE.md release-assets/USER_GUIDE.md
@@ -222,7 +222,7 @@ jobs:
 
           # Pin default version in release assets to this exact release
           sed -i "s|\${EXIT_TIKTOK_VERSION:-[^}]*}|\${EXIT_TIKTOK_VERSION:-${VERSION}}|g" release-assets/compose.yaml
-          sed -i "s|^EXIT_TIKTOK_VERSION=.*|EXIT_TIKTOK_VERSION=${VERSION}|" release-assets/.env.example
+          sed -i "s|^EXIT_TIKTOK_VERSION=.*|EXIT_TIKTOK_VERSION=${VERSION}|" release-assets/env.example
 
           DATE_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           cat > release-assets/RELEASE_METADATA.json <<EOF
@@ -237,7 +237,7 @@ jobs:
           }
           EOF
 
-          (cd release-assets && sha256sum * .env.example | sort -u > SHA256SUMS.txt)
+          (cd release-assets && sha256sum * | sort -u > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
 
           cat > /tmp/release-body.md <<EOF
@@ -266,7 +266,7 @@ jobs:
 
           ### Included Assets
           - \`compose.yaml\` — Generic Docker Compose file pulling from GHCR
-          - \`.env.example\` — Documented environment template
+          - \`env.example\` — Documented environment template (save locally as \`.env\`)
           - \`install-linux.sh\` — Linux installation helper
           - \`install-windows.ps1\` — Windows PowerShell installation helper
           - \`USER_GUIDE.md\` / \`RELEASING.md\` — Documentation
@@ -289,4 +289,3 @@ jobs:
           body_path: /tmp/release-body.md
           files: |
             release-assets/*
-            release-assets/.env.example

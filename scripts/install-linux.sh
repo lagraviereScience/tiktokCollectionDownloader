@@ -53,7 +53,7 @@ fi
 
 echo "==> Downloading release files from ${BASE_URL}..."
 curl -fsSL "${BASE_URL}/compose.yaml" -o compose.yaml
-curl -fsSL "${BASE_URL}/.env.example" -o .env.example
+curl -fsSL "${BASE_URL}/env.example" -o .env.example
 
 if [ ! -f .env ]; then
   cp .env.example .env

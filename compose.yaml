@@ -21,7 +21,7 @@ name: exit-tiktok
 
 services:
   exit-tiktok:
-    image: ghcr.io/lagravierescience/tiktokcollectiondownloader:${EXIT_TIKTOK_VERSION:-0.16.1}
+    image: ghcr.io/lagravierescience/tiktokcollectiondownloader:${EXIT_TIKTOK_VERSION:-0.16.2}
     container_name: exit-tiktok
     restart: unless-stopped
     user: "1000:1000"

@@ -263,9 +263,9 @@ jobs:
           $installDir = Join-Path $env:RUNNER_TEMP "et-install-test"
           New-Item -ItemType Directory -Force -Path $fixtureDir | Out-Null
           Copy-Item "compose.yaml" (Join-Path $fixtureDir "compose.yaml")
-          Copy-Item ".env.example" (Join-Path $fixtureDir ".env.example")
-          (Get-Content (Join-Path $fixtureDir ".env.example")) -replace "^HOST_PORT=.*","HOST_PORT=$healthPort" |
-            Set-Content (Join-Path $fixtureDir ".env.example")
+          Copy-Item ".env.example" (Join-Path $fixtureDir "env.example")
+          (Get-Content (Join-Path $fixtureDir "env.example")) -replace "^HOST_PORT=.*","HOST_PORT=$healthPort" |
+            Set-Content (Join-Path $fixtureDir "env.example")
 
           $job = Start-Job -ScriptBlock {
             param($dir, $fPort, $hPort)

@@ -1,6 +1,6 @@
 [package]
 name = "exit-tiktok"
-version = "0.16.1"
+version = "0.16.2"
 edition = "2021"
 description = "Self-hosted TikTok Collection archiver with offline viewer generation"
 license = "MIT"
