@@ -476,6 +476,7 @@ pub fn generalize_domain_for_pseudonymization(registrable_domain: &str, platform
 
 /// Re-run the current platform classification registry & PSL domain extractor over an
 /// already-archived link record WITHOUT re-fetching the original Linktree page.
+#[allow(dead_code)] // Public offline reclassification helper used by research tooling/tests.
 pub fn reclassify_link_record(rec: &mut LinktreeLinkRecord) {
     rec.registrable_domain = extract_registrable_domain(&rec.original_hostname);
     let cls = classify_destination(
@@ -650,14 +651,15 @@ mod tests {
     #[test]
     fn ground_truth_platform_classification_accuracy_suite() {
         // Controlled ground-truth corpus measuring accuracy, false positives, and false negatives
-        let cases: &[(
-            &str,
-            Option<&str>,
-            Option<&str>,
-            &str,
-            &str,
+        type ClassCase<'a> = (
+            &'a str,
+            Option<&'a str>,
+            Option<&'a str>,
+            &'a str,
+            &'a str,
             PlatformConfidence,
-        )] = &[
+        );
+        let cases: &[ClassCase<'_>] = &[
             (
                 "www.instagram.com",
                 Some("INSTAGRAM"),

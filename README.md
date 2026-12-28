@@ -179,7 +179,8 @@ docker compose up -d
 - **Browser won't stay logged in over plain HTTP:** Ensure `COOKIE_SECURE=false` and `PUBLIC_ORIGIN` matches the exact URL in your address bar (e.g., `http://localhost:8080`).
 - **Port 8080 already in use:** Change `HOST_PORT` (and `PUBLIC_ORIGIN`) in `.env` and run `docker compose up -d`.
 - **Docker permission denied on Linux:** Run with `sudo` or add your user to the `docker` group.
-- **Windows PowerShell installer validation:** Executed end-to-end on GitHub's `windows-latest` runner; live Docker Desktop + WSL2 runtime remains untested on a physical Windows host.
+- **Windows PowerShell verification:** Installer flow tested end-to-end (mocked Docker CLI) on GitHub's `windows-latest` runner. For a real Windows 10/11 + WSL2 + Docker Desktop check, run `scripts/verify-windows-docker.ps1`.
+- **Self-hosted production deployment:** Operators running Exit TikTok on Linux with local Portainer can see [docs/SELF_HOSTED_RUNNER.md](docs/SELF_HOSTED_RUNNER.md).
 
 ---
 

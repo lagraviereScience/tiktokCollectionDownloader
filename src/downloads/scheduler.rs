@@ -344,16 +344,8 @@ impl DownloadScheduler {
         let succeeded = self.inner.succeeded.load(Ordering::Relaxed);
         let bytes = self.inner.bytes_downloaded.load(Ordering::Relaxed);
         let total_ms = self.inner.total_download_ms.load(Ordering::Relaxed);
-        let avg_download_ms = if succeeded > 0 {
-            total_ms / succeeded
-        } else {
-            0
-        };
-        let avg_speed_kbps = if total_ms > 0 {
-            (bytes.saturating_mul(8)) / total_ms
-        } else {
-            0
-        };
+        let avg_download_ms = total_ms.checked_div(succeeded).unwrap_or(0);
+        let avg_speed_kbps = (bytes.saturating_mul(8)).checked_div(total_ms).unwrap_or(0);
 
         DownloadMetricsSnapshot {
             active_downloads: st.active_global,

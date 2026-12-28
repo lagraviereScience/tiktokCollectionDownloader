@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -760,6 +760,7 @@ impl WorkerHandle {
     }
 
     async fn run_job(&self, job_id: &str, cancel: CancellationToken) {
+        #[allow(clippy::type_complexity)]
         let job_row: Option<(String, String, String, String, Option<i64>, i64, i64)> = sqlx::query_as(
             "SELECT user_id, profile_url, profile_username, encoding_mode, max_video_size_bytes, include_comments, avoid_h265 FROM jobs WHERE id = ?",
         )
@@ -834,6 +835,7 @@ impl WorkerHandle {
         // Phase 1 + 2 (Concurrent): Start a shared pipeline JoinSet BEFORE discovery so each
         // video immediately enters video download/encoding AND comment extraction as soon as
         // its Collection finishes discovery (without waiting for all other Collections).
+        #[allow(clippy::type_complexity)]
         let collections: Vec<(String, String, String, String, String, i64, i64, String)> =
             sqlx::query_as(
                 r#"
@@ -854,6 +856,7 @@ impl WorkerHandle {
         let mut spawned_any_work = false;
 
         // Backfill any missing job_authors rows left by a crash between inserting job_videos and upserting authors.
+        #[allow(clippy::type_complexity)]
         let orphan_authors: Vec<(String, Option<String>, Option<String>, Option<String>)> =
             sqlx::query_as(
                 r#"
@@ -897,6 +900,7 @@ impl WorkerHandle {
         }
 
         // Resume any pending author profile or Linktree extractions left by crash recovery / upgrades.
+        #[allow(clippy::type_complexity)]
         let pending_authors: Vec<(String, Option<String>, Option<String>, Option<String>)> =
             sqlx::query_as(
                 "SELECT author_key, tiktok_user_id, username, display_name FROM job_authors WHERE job_id = ? AND (status IN ('pending', 'fetching') OR linktree_status != 'done')",
@@ -923,6 +927,7 @@ impl WorkerHandle {
         }
 
         // Immediately enqueue any already-discovered videos needing video or comment work (resume/recovery path).
+        #[allow(clippy::type_complexity)]
         let existing_work: Vec<(String, String, String, String, String, String, i64, String, Option<String>, String)> =
             sqlx::query_as(
                 r#"
@@ -1020,6 +1025,7 @@ impl WorkerHandle {
             }
 
             let disc_sem = Arc::new(Semaphore::new(self.config.max_concurrent_discovery));
+            #[allow(clippy::type_complexity)]
             let mut disc_set: JoinSet<(
                 String,
                 String,
@@ -2303,6 +2309,7 @@ impl WorkerHandle {
         drop(permit);
 
         // Fetch previous snapshot so failed retries NEVER destroy valid bio/links/source/archived_at.
+        #[allow(clippy::type_complexity)]
         let prev: Option<(Option<String>, String, Option<String>, Option<String>, i64)> = sqlx::query_as(
             "SELECT bio, links_json, archived_at, source, is_private FROM job_authors WHERE job_id = ? AND author_key = ?",
         )
@@ -2453,9 +2460,9 @@ impl WorkerHandle {
         job_id: &str,
         user_id: &str,
         item: VideoWorkItem,
-        downloads_dir: &PathBuf,
-        processed_dir: &PathBuf,
-        comments_dir: &PathBuf,
+        downloads_dir: &Path,
+        processed_dir: &Path,
+        comments_dir: &Path,
         encoding_mode: EncodingMode,
         max_size_bytes: Option<u64>,
         include_comments: bool,
@@ -2504,7 +2511,7 @@ impl WorkerHandle {
         job_id: &str,
         user_id: &str,
         item: &VideoWorkItem,
-        comments_dir: &PathBuf,
+        comments_dir: &Path,
         cancel: CancellationToken,
     ) {
         if cancel.is_cancelled() {
@@ -2603,8 +2610,8 @@ impl WorkerHandle {
         job_id: &str,
         user_id: &str,
         item: &VideoWorkItem,
-        downloads_dir: &PathBuf,
-        processed_dir: &PathBuf,
+        downloads_dir: &Path,
+        processed_dir: &Path,
         encoding_mode: EncodingMode,
         max_size_bytes: Option<u64>,
         avoid_h265: bool,
@@ -2836,7 +2843,7 @@ impl WorkerHandle {
         job_id: &str,
         user_id: &str,
         item: &VideoWorkItem,
-        downloads_dir: &PathBuf,
+        downloads_dir: &Path,
         format_selector: &str,
         cancel: &CancellationToken,
     ) -> Option<PathBuf> {
@@ -2849,13 +2856,10 @@ impl WorkerHandle {
                 return None;
             }
 
-            let Some(dl_permit) = self
+            let dl_permit = self
                 .download_scheduler
                 .acquire(user_id, &origin, cancel)
-                .await
-            else {
-                return None;
-            };
+                .await?;
 
             let _ = sqlx::query(
                 "UPDATE job_videos SET status = 'downloading', attempts = attempts + 1, updated_at = ? WHERE id = ?",

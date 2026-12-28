@@ -35,8 +35,8 @@ jobs:
       - name: Verify formatting (mandatory)
         run: cargo fmt --all -- --check
 
-      - name: Run Clippy (correctness & suspicious errors fail CI; style/dead_code warnings reported)
-        run: cargo clippy --all-targets -- -D clippy::correctness -D clippy::suspicious
+      - name: Run Clippy (mandatory zero warnings)
+        run: cargo clippy --all-targets -- -D warnings
 
       - name: Run unit tests (debug)
         run: cargo test --locked || cargo test
@@ -204,6 +204,66 @@ jobs:
           test "$code" = "401"
 
           echo "Docker container smoke test PASSED."
+
+  docker-smoke-arm64:
+    name: Docker native ARM64 build & smoke test
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    needs: [frontend, compose-and-scripts]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read authoritative version from Cargo.toml
+        id: version
+        run: |
+          VERSION=$(node -e 'const fs=require("fs");const m=fs.readFileSync("Cargo.toml","utf8").match(/^\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);if(!m)process.exit(1);console.log(m[1]);')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build native linux/arm64 Docker image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/arm64
+          load: true
+          push: false
+          tags: exit-tiktok:ci-arm64
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+            REVISION=${{ github.sha }}
+            CREATED=${{ github.event.head_commit.timestamp || '' }}
+          cache-from: type=gha,scope=arm64
+          cache-to: type=gha,mode=max,scope=arm64
+
+      - name: Smoke-test native ARM64 container
+        env:
+          EXPECTED_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          DATA_DIR="$(mktemp -d)"
+          sudo chown -R 1000:1000 "$DATA_DIR"
+          sudo chmod 755 "$DATA_DIR"
+          docker run -d --name exit-tiktok-arm64 \
+            -p 127.0.0.1:18082:8080 \
+            -v "$DATA_DIR:/data" \
+            -e COOKIE_SECURE=false \
+            -e PUBLIC_ORIGIN=http://127.0.0.1:18082 \
+            -e ENABLE_GPU_ENCODING=false \
+            exit-tiktok:ci-arm64
+          trap 'docker logs exit-tiktok-arm64 || true; docker rm -f exit-tiktok-arm64 || true; sudo rm -rf "$DATA_DIR" || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18082/api/health > /tmp/arm-health.json 2>/dev/null; then break; fi
+            sleep 1
+          done
+          cat /tmp/arm-health.json
+          jq -e --arg v "$EXPECTED_VERSION" '.status == "ok" and .database == true and .version == $v' /tmp/arm-health.json
+          sudo test -f "$DATA_DIR/database/exit-tiktok.db"
+          docker exec exit-tiktok-arm64 yt-dlp --version
+          docker exec exit-tiktok-arm64 ffmpeg -version | head -n 1
+          echo "Native linux/arm64 smoke test PASSED ($(uname -m))."
 
   windows-installer:
     name: Windows PowerShell installer validation

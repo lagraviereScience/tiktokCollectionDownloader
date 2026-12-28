@@ -288,7 +288,7 @@ fn parse_resolution_dims(resolution: Option<&str>) -> (Option<u32>, Option<u32>)
     let Some(res) = resolution else {
         return (None, None);
     };
-    let mut parts = res.split(|c| c == 'x' || c == 'X' || c == '×');
+    let mut parts = res.split(['x', 'X', '×']);
     let w = parts.next().and_then(|s| s.trim().parse::<u32>().ok());
     let h = parts.next().and_then(|s| s.trim().parse::<u32>().ok());
     match (w, h) {
@@ -855,9 +855,8 @@ where
                     .unwrap_or("unknown")
                     .to_string()
             });
-        let wrapper_js = render_comment_js(&video_id, &raw_comment_json).map_err(|e| {
+        let wrapper_js = render_comment_js(&video_id, &raw_comment_json).inspect_err(|_e| {
             let _ = std::fs::remove_file(tmp_zip);
-            e
         })?;
         let js_entry_name = format!("{root}/{js_rel_path}");
         zip.start_file(js_entry_name, deflate_opts).map_err(|e| {
@@ -904,9 +903,8 @@ where
             let _ = std::fs::remove_file(tmp_zip);
             return Err(format!("Refusing unsafe author script path: {js_rel_path}"));
         }
-        let wrapper_js = render_author_js(&af.author_id, &raw_author_json).map_err(|e| {
+        let wrapper_js = render_author_js(&af.author_id, &raw_author_json).inspect_err(|_e| {
             let _ = std::fs::remove_file(tmp_zip);
-            e
         })?;
         zip.start_file(format!("{root}/{js_rel_path}"), deflate_opts)
             .map_err(|e| {
@@ -988,9 +986,8 @@ where
                 let _ = std::fs::remove_file(tmp_zip);
                 format!("Research Linktree dataset is not valid UTF-8: {e}")
             })?;
-            let wrapper_js = render_linktree_dataset_js(raw_str).map_err(|e| {
+            let wrapper_js = render_linktree_dataset_js(raw_str).inspect_err(|_e| {
                 let _ = std::fs::remove_file(tmp_zip);
-                e
             })?;
             zip.start_file(format!("{root}/research/linktree_dataset.js"), deflate_opts)
                 .map_err(|e| {

@@ -181,10 +181,8 @@ impl Resolve for SafeDnsResolver {
             })?
             .map_err(|e| {
                 tracing::warn!(host = %host, error = %e, "DNS resolution failed");
-                Box::new(std::io::Error::new(
-                    std::io::ErrorKind::Other,
-                    "DNS lookup failed",
-                )) as Box<dyn std::error::Error + Send + Sync>
+                Box::new(std::io::Error::other("DNS lookup failed"))
+                    as Box<dyn std::error::Error + Send + Sync>
             })?;
 
             let mut validated = Vec::new();

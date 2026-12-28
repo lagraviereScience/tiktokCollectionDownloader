@@ -107,6 +107,7 @@ pub struct CompressionScheduler {
 }
 
 impl CompressionScheduler {
+    #[allow(dead_code)] // Convenience constructor kept for unit tests and non-adaptive callers.
     pub fn new(max_global: usize, gpu: GpuCapabilities) -> Self {
         let clamped = max_global.clamp(1, HARD_MAX_COMPRESSION);
         let policy = AdaptivePolicy {
@@ -396,11 +397,7 @@ impl CompressionScheduler {
             failed: self.inner.failed.load(Ordering::Relaxed),
             original_bytes_total: self.inner.original_bytes_total.load(Ordering::Relaxed),
             final_bytes_total: self.inner.final_bytes_total.load(Ordering::Relaxed),
-            avg_compression_ms: if completed > 0 {
-                total_ms / completed
-            } else {
-                0
-            },
+            avg_compression_ms: total_ms.checked_div(completed).unwrap_or(0),
             resources,
         }
     }

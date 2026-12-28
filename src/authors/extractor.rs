@@ -64,10 +64,11 @@ pub fn parse_tiktok_author_html(html: &str) -> Result<ParsedTikTokProfile, Profi
             Err(e) => {
                 last_err = format!(
                     "Invalid profile metadata JSON ({})",
-                    e.classify()
-                        .eq(&serde_json::error::Category::Syntax)
-                        .then_some("syntax")
-                        .unwrap_or("parse")
+                    if e.classify().eq(&serde_json::error::Category::Syntax) {
+                        "syntax"
+                    } else {
+                        "parse"
+                    }
                 );
                 continue;
             }

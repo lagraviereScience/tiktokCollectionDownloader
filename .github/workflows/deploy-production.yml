@@ -1,90 +1,140 @@
-name: Deploy Production (Portainer)
+name: Deploy Production (Self-Hosted Portainer)
 
-# Protected, opt-in manual deployment tied to an already-published GHCR release tag.
-# Requires a GitHub Actions Environment named `production` with required reviewers
-# and the following environment secrets:
-#   - PORTAINER_URL                 (reachable Portainer base URL, e.g. via VPN/self-hosted runner)
-#   - PORTAINER_API_TOKEN           (Portainer API key — never committed or logged)
-#   - PORTAINER_ENDPOINT_ID         (integer, e.g. 6)
-#   - PORTAINER_STACK_ID            (integer, e.g. 211)
-#   - PORTAINER_EXPECTED_STACK_NAME (exact safety guard, e.g. media_tiktok_exittiktok)
-#   - PRODUCTION_HEALTH_URL         (e.g. https://tiktok.kouskous.stream/api/health)
+# Protected production deployment workflow.
 #
-# NOTE: Production currently uses a local Docker image (`pull_policy: never`) and
-# localhost-only Portainer (http://localhost:9999). Do NOT trigger this workflow
-# until the production runner/network path and GHCR pull transition are verified.
+# Security model:
+#   - Triggered ONLY by explicit manual `workflow_dispatch` from `main`
+#     (NEVER pull_request, pull_request_target, Dependabot, or arbitrary branches).
+#   - Gated by GitHub Environment `production` (required reviewer approval +
+#     branch policy restricting deployments to `main`).
+#   - Runs on a dedicated, unprivileged self-hosted Linux runner labeled
+#     `exit-tiktok-deploy` (no root, no sudo, no docker group, ProtectHome=true).
+#   - Communicates locally with Portainer (http://localhost:9999) — Portainer
+#     is never exposed publicly.
+#   - Validates release existence + exact GHCR digest before updating.
+#   - Automatically rolls back to the previous Compose definition if health or
+#     version verification fails after deployment.
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Published semantic version to deploy (without leading v, e.g., 0.16.0)"
+        description: "Published stable semantic version to deploy (without leading v, e.g., 0.16.2)"
         required: true
         type: string
       pull_image:
-        description: "Ask Portainer to pull the GHCR image (requires GHCR access from Portainer host)"
+        description: "Pull image from GHCR via Portainer (disable only for preloaded local images)"
         required: false
         type: boolean
         default: true
 
 permissions:
   contents: read
+  packages: read
 
 concurrency:
   group: production-deploy
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    name: Deploy to Portainer production
+  verify-release:
+    name: Verify release & immutable GHCR digest (GitHub-hosted)
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      image_ref: ${{ steps.check.outputs.image_ref }}
+      digest: ${{ steps.check.outputs.digest }}
+      release_commit: ${{ steps.check.outputs.release_commit }}
+    steps:
+      - name: Verify stable semver release exists & resolve digest
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          GH_REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_NAME" != "main" ]; then
+            echo "Production deployments must be dispatched from main (got '$REF_NAME')." >&2
+            exit 1
+          fi
+          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Only stable X.Y.Z semantic versions are allowed for production (got '$VERSION')." >&2
+            exit 1
+          fi
+          TAG="v${VERSION}"
+          # Confirm non-draft, non-prerelease GitHub Release exists
+          REL_JSON="$(gh release view "$TAG" --repo "$GH_REPO" --json tagName,isDraft,isPrerelease,targetCommitish)"
+          echo "$REL_JSON" | jq -e '.isDraft == false and .isPrerelease == false' >/dev/null
+          # Download RELEASE_METADATA.json from the release to verify exact commit & digest
+          curl -fsSL "https://github.com/${GH_REPO}/releases/download/${TAG}/RELEASE_METADATA.json" -o /tmp/rel-meta.json
+          jq -e --arg v "$VERSION" '.version == $v' /tmp/rel-meta.json >/dev/null
+          DIGEST="$(jq -r '.digest' /tmp/rel-meta.json)"
+          COMMIT="$(jq -r '.commit' /tmp/rel-meta.json)"
+          IMAGE_BASE="ghcr.io/$(echo "$GH_REPO" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_REF="${IMAGE_BASE}:${VERSION}@${DIGEST}"
+          # Confirm the release commit is an ancestor of main
+          gh api "/repos/${GH_REPO}/compare/${COMMIT}...main" --jq '.status' | grep -Eq '^(identical|ahead)$'
+          # Confirm GHCR manifest digest resolves cleanly
+          docker buildx imagetools inspect "$IMAGE_REF" >/dev/null
+          {
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+            echo "image_ref=$IMAGE_REF"
+            echo "digest=$DIGEST"
+            echo "release_commit=$COMMIT"
+          } >> "$GITHUB_OUTPUT"
+          echo "Verified ${IMAGE_REF} (commit ${COMMIT})"
+
+  deploy:
+    name: Deploy to local Portainer (self-hosted runner)
+    needs: [verify-release]
+    runs-on:
+      - self-hosted
+      - linux
+      - x64
+      - exit-tiktok-deploy
     environment: production
     timeout-minutes: 10
     steps:
-      - name: Validate inputs & required secrets
+      - name: Deploy versioned GHCR image with automatic rollback
         env:
-          VERSION: ${{ inputs.version }}
-          PORTAINER_URL: ${{ secrets.PORTAINER_URL }}
-          PORTAINER_API_TOKEN: ${{ secrets.PORTAINER_API_TOKEN }}
-          PORTAINER_ENDPOINT_ID: ${{ secrets.PORTAINER_ENDPOINT_ID }}
-          PORTAINER_STACK_ID: ${{ secrets.PORTAINER_STACK_ID }}
-          PORTAINER_EXPECTED_STACK_NAME: ${{ secrets.PORTAINER_EXPECTED_STACK_NAME }}
-          PRODUCTION_HEALTH_URL: ${{ secrets.PRODUCTION_HEALTH_URL }}
-        run: |
-          set -euo pipefail
-          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-            echo "Invalid version format: $VERSION"
-            exit 1
-          fi
-          for var in PORTAINER_URL PORTAINER_API_TOKEN PORTAINER_ENDPOINT_ID PORTAINER_STACK_ID PORTAINER_EXPECTED_STACK_NAME PRODUCTION_HEALTH_URL; do
-            if [ -z "${!var:-}" ]; then
-              echo "Missing required production secret: $var"
-              exit 1
-            fi
-          done
-
-      - name: Verify target stack & update image reference safely
-        env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.verify-release.outputs.version }}
+          IMAGE_REF: ${{ needs.verify-release.outputs.image_ref }}
+          DIGEST: ${{ needs.verify-release.outputs.digest }}
+          RELEASE_COMMIT: ${{ needs.verify-release.outputs.release_commit }}
           PULL_IMAGE: ${{ inputs.pull_image }}
-          PORTAINER_URL: ${{ secrets.PORTAINER_URL }}
+          PORTAINER_URL: ${{ vars.PORTAINER_URL }}
           PORTAINER_API_TOKEN: ${{ secrets.PORTAINER_API_TOKEN }}
-          PORTAINER_ENDPOINT_ID: ${{ secrets.PORTAINER_ENDPOINT_ID }}
-          PORTAINER_STACK_ID: ${{ secrets.PORTAINER_STACK_ID }}
-          PORTAINER_EXPECTED_STACK_NAME: ${{ secrets.PORTAINER_EXPECTED_STACK_NAME }}
-          GH_REPO: ${{ github.repository }}
+          PORTAINER_ENDPOINT_ID: ${{ vars.PORTAINER_ENDPOINT_ID }}
+          PORTAINER_STACK_ID: ${{ vars.PORTAINER_STACK_ID }}
+          PORTAINER_EXPECTED_STACK_NAME: ${{ vars.PORTAINER_EXPECTED_STACK_NAME }}
+          PRODUCTION_HEALTH_URL: ${{ vars.PRODUCTION_HEALTH_URL }}
         run: |
           python3 - <<'PY'
-          import json, os, re, sys, urllib.request
+          import datetime, json, os, re, sys, time, urllib.request, urllib.error
 
-          base = os.environ["PORTAINER_URL"].rstrip("/")
-          token = os.environ["PORTAINER_API_TOKEN"]
-          ep = os.environ["PORTAINER_ENDPOINT_ID"]
-          sid = os.environ["PORTAINER_STACK_ID"]
-          expected_name = os.environ["PORTAINER_EXPECTED_STACK_NAME"]
-          version = os.environ["VERSION"]
-          pull_image = os.environ["PULL_IMAGE"].lower() == "true"
-          image_ref = f"ghcr.io/{os.environ['GH_REPO'].lower()}:{version}"
+          def required(k):
+              v = os.environ.get(k, "").strip()
+              if not v:
+                  print(f"ERROR: missing required configuration '{k}'", file=sys.stderr)
+                  sys.exit(1)
+              return v
+
+          base = required("PORTAINER_URL").rstrip("/")
+          token = required("PORTAINER_API_TOKEN")
+          ep = required("PORTAINER_ENDPOINT_ID")
+          sid = required("PORTAINER_STACK_ID")
+          expected_name = required("PORTAINER_EXPECTED_STACK_NAME")
+          health_url = required("PRODUCTION_HEALTH_URL")
+          version = required("VERSION")
+          image_ref = required("IMAGE_REF")
+          digest = required("DIGEST")
+          release_commit = required("RELEASE_COMMIT")
+          pull_image = os.environ.get("PULL_IMAGE", "true").lower() == "true"
 
           def api(method, path, body=None):
               data = json.dumps(body).encode() if body is not None else None
@@ -92,51 +142,114 @@ jobs:
               if data is not None:
                   headers["Content-Type"] = "application/json"
               req = urllib.request.Request(f"{base}/api{path}", data=data, headers=headers, method=method)
-              with urllib.request.urlopen(req, timeout=60) as r:
+              with urllib.request.urlopen(req, timeout=120) as r:
                   raw = r.read().decode()
                   return r.status, (json.loads(raw) if raw else None)
 
+          def wait_health(expected_version=None, attempts=24, delay=5):
+              last_err = None
+              for _ in range(attempts):
+                  try:
+                      with urllib.request.urlopen(health_url, timeout=8) as r:
+                          if r.status == 200:
+                              data = json.loads(r.read().decode())
+                              ok_basic = data.get("status") == "ok" and data.get("database") is True
+                              if ok_basic and (expected_version is None or data.get("version") == expected_version):
+                                  return True, data
+                              last_err = f"unexpected payload: {data}"
+                  except Exception as e:
+                      last_err = str(e)
+                  time.sleep(delay)
+              return False, last_err
+
+          # 1. Verify exact target stack metadata before modifying anything
           _, meta = api("GET", f"/stacks/{sid}")
           if meta.get("Name") != expected_name or str(meta.get("EndpointId")) != str(ep):
-              print(f"Safety check failed: stack {sid} does not match expected name/endpoint.")
+              print(f"SAFETY ABORT: stack {sid} (name={meta.get('Name')}, ep={meta.get('EndpointId')}) does not match expected ({expected_name}, {ep}).", file=sys.stderr)
               sys.exit(1)
 
           _, sfile = api("GET", f"/stacks/{sid}/file")
-          content = sfile["StackFileContent"]
+          previous_content = sfile["StackFileContent"]
+          prev_env = meta.get("Env") or []
+          prev_match = re.search(r"^\s*image:\s*(.+)$", previous_content, flags=re.MULTILINE)
+          previous_image = prev_match.group(1).strip() if prev_match else "unknown"
 
-          # Update only the image reference (and pull_policy when pulling from GHCR)
-          updated, n = re.subn(r"(^\s*image:\s*).*$", rf"\1{image_ref}", content, count=1, flags=re.MULTILINE)
+          # 2. Update ONLY image reference (and pull_policy for GHCR pulls)
+          updated, n = re.subn(
+              r"(^\s*image:\s*).*$",
+              rf"\g<1>{image_ref}",
+              previous_content,
+              count=1,
+              flags=re.MULTILINE,
+          )
           if n != 1:
-              print("Could not locate unique image: line in stack Compose file.")
+              print("ERROR: could not find unique image: line in existing Compose definition.", file=sys.stderr)
               sys.exit(1)
           if pull_image:
-              updated = re.sub(r"(^\s*pull_policy:\s*)never\b", r"\1always", updated, count=1, flags=re.MULTILINE)
+              updated = re.sub(
+                  r"(^\s*pull_policy:\s*)never\b",
+                  r"\g<1>always",
+                  updated,
+                  count=1,
+                  flags=re.MULTILINE,
+              )
 
-          st, _ = api("PUT", f"/stacks/{sid}?endpointId={ep}", {
-              "stackFileContent": updated,
-              "env": meta.get("Env") or [],
-              "prune": False,
-              "pullImage": pull_image,
-          })
-          print(f"Updated stack {sid} ({expected_name}) to {image_ref}: HTTP {st}")
+          ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
+          print(f"[{ts}] Deploying {image_ref} to stack {sid} ({expected_name}); previous image: {previous_image}")
+
+          def write_summary(status, rollback_status="not_needed", detail=""):
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a") as sf:
+                      sf.write(f"### Production Deployment: {status}\n\n")
+                      sf.write(f"- **Timestamp (UTC):** `{ts}`\n")
+                      sf.write(f"- **Stack:** `{expected_name}` (ID `{sid}`, endpoint `{ep}`)\n")
+                      sf.write(f"- **Previous image:** `{previous_image}`\n")
+                      sf.write(f"- **Target image:** `{image_ref}`\n")
+                      sf.write(f"- **Release commit:** `{release_commit}`\n")
+                      sf.write(f"- **Digest:** `{digest}`\n")
+                      sf.write(f"- **Rollback:** `{rollback_status}`\n")
+                      if detail:
+                          sf.write(f"- **Detail:** {detail}\n")
+
+          # 3. Apply stack update with prune=False
+          try:
+              st, _ = api("PUT", f"/stacks/{sid}?endpointId={ep}", {
+                  "stackFileContent": updated,
+                  "env": prev_env,
+                  "prune": False,
+                  "pullImage": pull_image,
+              })
+              print(f"Portainer PUT status: HTTP {st}")
+          except Exception as e:
+              write_summary("FAILED", "not_needed", f"Portainer update error: {e}")
+              raise
+
+          # 4. Verify health + expected version
+          ok, info = wait_health(expected_version=version)
+          if ok:
+              print(f"SUCCESS: {health_url} verified -> {info}")
+              write_summary("SUCCESS", "not_needed", json.dumps(info))
+              sys.exit(0)
+
+          # 5. Automatic rollback to exact previous Compose definition
+          print(f"DEPLOY FAILED health check ({info}). Rolling back to {previous_image}...", file=sys.stderr)
+          rb_status = "failed"
+          try:
+              prev_pull = "never" not in previous_content.lower()
+              api("PUT", f"/stacks/{sid}?endpointId={ep}", {
+                  "stackFileContent": previous_content,
+                  "env": prev_env,
+                  "prune": False,
+                  "pullImage": prev_pull,
+              })
+              rb_ok, rb_info = wait_health(expected_version=None, attempts=20, delay=5)
+              rb_status = "succeeded" if rb_ok else f"unhealthy ({rb_info})"
+              print(f"Rollback result: {rb_status}", file=sys.stderr)
+          except Exception as rb_err:
+              rb_status = f"error ({rb_err})"
+              print(f"Rollback error: {rb_err}", file=sys.stderr)
+
+          write_summary("FAILED (ROLLED BACK)", rb_status, f"Health check failed: {info}")
+          sys.exit(1)
           PY
-
-      - name: Verify production health endpoint & version
-        env:
-          VERSION: ${{ inputs.version }}
-          PRODUCTION_HEALTH_URL: ${{ secrets.PRODUCTION_HEALTH_URL }}
-        run: |
-          set -euo pipefail
-          for i in $(seq 1 20); do
-            if curl -fsS "$PRODUCTION_HEALTH_URL" > /tmp/prod-health.json 2>/dev/null; then
-              if jq -e --arg v "$VERSION" '.status == "ok" and .database == true and .version == $v' /tmp/prod-health.json >/dev/null 2>&1; then
-                cat /tmp/prod-health.json
-                echo "Production deployment verified at version $VERSION."
-                exit 0
-              fi
-            fi
-            sleep 3
-          done
-          echo "Production health verification failed or version did not match $VERSION."
-          cat /tmp/prod-health.json 2>/dev/null || true
-          exit 1

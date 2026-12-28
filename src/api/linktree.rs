@@ -691,8 +691,7 @@ pub async fn load_snapshots_for_authors(
     }
     let mut snap_rows: Vec<FullSnapshotRow> = Vec::new();
     for chunk in author_keys.chunks(100) {
-        let placeholders = std::iter::repeat("?")
-            .take(chunk.len())
+        let placeholders = std::iter::repeat_n("?", chunk.len())
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(
@@ -734,8 +733,7 @@ pub async fn load_snapshots_for_authors(
     let snap_ids: Vec<String> = snap_rows.iter().map(|s| s.id.clone()).collect();
     let mut links_by_snap: HashMap<String, Vec<FullLinkRow>> = HashMap::new();
     for chunk in snap_ids.chunks(200) {
-        let placeholders = std::iter::repeat("?")
-            .take(chunk.len())
+        let placeholders = std::iter::repeat_n("?", chunk.len())
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(

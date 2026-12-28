@@ -375,10 +375,9 @@ pub async fn discover_profile_collections(
     })
 }
 
-fn parse_user_detail_from_html(
-    html: &str,
-    username: &str,
-) -> Result<(String, Option<String>, Option<String>, bool, bool), AppError> {
+type ParsedUserDetail = (String, Option<String>, Option<String>, bool, bool);
+
+fn parse_user_detail_from_html(html: &str, username: &str) -> Result<ParsedUserDetail, AppError> {
     let re = Regex::new(
         r#"(?s)<script[^>]*id=["']__UNIVERSAL_DATA_FOR_REHYDRATION__["'][^>]*>(.*?)</script>"#,
     )

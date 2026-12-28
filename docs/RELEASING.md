@@ -6,10 +6,12 @@ Exit TikTok uses GitHub Actions for continuous integration, Docker image buildin
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
-| `.github/workflows/ci.yml` | PRs to `main`, pushes to `main`, reusable `workflow_call` | Rust tests & build, Svelte/TS check & build, offline LocalApp purity checks, Compose/installer syntax checks, Docker image build & smoke test, advisory Gitleaks/Trivy scans |
+| `.github/workflows/ci.yml` | PRs to `main`, pushes to `main`, reusable `workflow_call` | Mandatory `rustfmt` & `clippy -D warnings`, Rust tests & build, Svelte/TS check & build, offline LocalApp purity checks, Compose/installer checks, native `linux/arm64` (`ubuntu-24.04-arm`) smoke test, `windows-latest` installer test, `linux/amd64` Docker smoke test, advisory Gitleaks/Trivy |
 | `.github/workflows/release.yml` | Version tags `vX.Y.Z` (and `-alpha`/`-beta`/`-rc`), manual dispatch | Validates tag/version parity, runs full `ci.yml`, publishes `linux/amd64` image to GHCR, re-pulls & health-checks digest, generates SPDX SBOM & provenance attestation, creates GitHub Release with downloadable assets & `SHA256SUMS.txt` |
-| `.github/workflows/deploy-production.yml` | Manual `workflow_dispatch` only | Protected deployment to Portainer behind the GitHub `production` Environment (manual approval + secrets + stack ID/name safety checks) |
-| `.github/dependabot.yml` | Weekly | Dependency update PRs for `github-actions`, `cargo`, `npm` (`/frontend`), and `docker` (never auto-merged) |
+| `.github/workflows/deploy-production.yml` | Manual `workflow_dispatch` from `main` only | Protected deployment on dedicated self-hosted runner (`exit-tiktok-deploy`) behind GitHub `production` Environment approval + immutable digest verification + local Portainer API update + automatic rollback |
+| `.github/dependabot.yml` | Weekly | Grouped minor/patch PRs for `cargo`, `npm` (`/frontend`), `github-actions`, and `docker`; tracked major migrations excluded pending dedicated Issues `#11`–`#13` |
+
+See [SELF_HOSTED_RUNNER.md](SELF_HOSTED_RUNNER.md) for runner installation, systemd hardening, and production deployment operations.
 
 All third-party GitHub Actions are pinned to immutable commit SHAs.
 

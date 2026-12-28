@@ -123,14 +123,8 @@ pub fn compute_adaptive_decision(
     let gpu_crit = gpu_available && gpu_eff >= policy.gpu_critical;
     let gpu_high = gpu_available && gpu_eff >= policy.gpu_high;
 
-    // Decide hardware preference independently
-    let prefer_gpu = if !gpu_available {
-        false
-    } else if gpu_high && !cpu_high {
-        false // GPU is hot while CPU has headroom -> prefer CPU
-    } else {
-        true // Prefer NVENC when GPU is available & not saturated
-    };
+    // Prefer NVENC when GPU is available and not saturated; fall back to CPU when GPU is hot or absent.
+    let prefer_gpu = gpu_available && !(gpu_high && !cpu_high);
 
     // Critical pressure on ALL available compute -> pause new admissions (down to min_concurrency)
     if (cpu_crit && (!gpu_available || gpu_crit)) || (cpu_crit && gpu_high) {

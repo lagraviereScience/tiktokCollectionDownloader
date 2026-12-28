@@ -238,10 +238,8 @@ pub fn render_platform_summary_csv(snapshots: &[LinktreeProfileSnapshot]) -> Str
 
     let mut total_unique_links = 0usize;
     let mut total_occurrences = 0usize;
-    let mut by_key: BTreeMap<
-        (String, String),
-        (usize, usize, HashSet<String>, Vec<usize>, usize, usize),
-    > = BTreeMap::new();
+    type PlatformSummaryAgg = (usize, usize, HashSet<String>, Vec<usize>, usize, usize);
+    let mut by_key: BTreeMap<(String, String), PlatformSummaryAgg> = BTreeMap::new();
 
     for s in &analyzed {
         for l in &s.links {
@@ -397,7 +395,7 @@ mod tests {
         .snapshot;
         let latest = HashSet::from([snap.id.clone()]);
 
-        let anon = render_profiles_csv(&[snap.clone()], &latest, true);
+        let anon = render_profiles_csv(std::slice::from_ref(&snap), &latest, true);
         assert!(anon.contains("\r\n"), "CSV must use RFC 4180 CRLF");
         assert!(
             !anon.contains("alice"),
@@ -408,13 +406,13 @@ mod tests {
             "pseudonymized profile CSV must omit display_name"
         );
 
-        let full = render_profiles_csv(&[snap.clone()], &latest, false);
+        let full = render_profiles_csv(std::slice::from_ref(&snap), &latest, false);
         assert!(
             full.contains("'=CMD|' /C calc'!A0"),
             "formula injection must be neutralized"
         );
 
-        let links_anon = render_links_csv(&[snap.clone()], true);
+        let links_anon = render_links_csv(std::slice::from_ref(&snap), true);
         assert!(
             links_anon.contains("[tenant].myshopify.com"),
             "multi-tenant domain must be generalized"
@@ -422,7 +420,7 @@ mod tests {
         assert!(!links_anon.contains("brand.myshopify.com"));
         assert!(!links_anon.contains("HYPERLINK"));
 
-        let links_full = render_links_csv(&[snap.clone()], false);
+        let links_full = render_links_csv(std::slice::from_ref(&snap), false);
         assert!(
             links_full.contains("'=HYPERLINK"),
             "formula prefix in title must be neutralized"

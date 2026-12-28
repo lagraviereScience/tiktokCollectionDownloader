@@ -20,6 +20,7 @@ pub enum AuthorExtractionStatus {
 }
 
 impl AuthorExtractionStatus {
+    #[allow(dead_code)] // Public status label helper kept alongside `from_db`.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Pending => "pending",
@@ -32,6 +33,7 @@ impl AuthorExtractionStatus {
         }
     }
 
+    #[allow(dead_code)] // Symmetric DB helper kept alongside `as_str`.
     pub fn from_db(s: &str) -> Self {
         match s {
             "fetching" => Self::Fetching,
@@ -58,6 +60,7 @@ pub enum LinkExtractionStatus {
 }
 
 impl LinkExtractionStatus {
+    #[allow(dead_code)] // Public status label helper kept alongside `from_db`.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Available => "available",

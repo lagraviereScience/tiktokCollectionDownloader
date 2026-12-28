@@ -18,6 +18,21 @@ updates:
     commit-message:
       prefix: deps
     open-pull-requests-limit: 5
+    groups:
+      cargo-minor-patch:
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # Major migrations tracked in GitHub Issues (must be migrated deliberately)
+      - dependency-name: axum
+        update-types: ["version-update:semver-major"]
+      - dependency-name: rand
+        update-types: ["version-update:semver-major"]
+      - dependency-name: reqwest
+        update-types: ["version-update:semver-major"]
+      - dependency-name: sqlx
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
     directory: /frontend
@@ -26,6 +41,19 @@ updates:
     commit-message:
       prefix: deps
     open-pull-requests-limit: 5
+    groups:
+      frontend-minor-patch:
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # Major migrations tracked in GitHub Issues (must be upgraded together / after svelte-check TS7 support)
+      - dependency-name: vite
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@sveltejs/vite-plugin-svelte"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: docker
     directory: /

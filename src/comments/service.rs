@@ -23,7 +23,9 @@ pub struct CommentSummary {
     pub text_retained: usize,
     pub media_skipped: usize,
     pub pages_retrieved: u32,
+    #[allow(dead_code)] // Completion flags retained on CommentSummary for callers/diagnostics.
     pub root_comments_complete: bool,
+    #[allow(dead_code)] // Completion flags retained on CommentSummary for callers/diagnostics.
     pub replies_complete: bool,
     pub error: Option<String>,
     pub archived_at: String,
@@ -32,6 +34,7 @@ pub struct CommentSummary {
 /// Fetch, filter (text-only), normalize (dedup + reply tree), and atomically persist
 /// public comments for a single video.
 /// Errors are returned inside `CommentSummary` so comment failures never abort video archiving.
+#[allow(clippy::too_many_arguments)] // Direct orchestrator entry point passing explicit dependencies.
 pub async fn archive_video_comments(
     provider: &dyn CommentProvider,
     scheduler: &CommentScheduler,

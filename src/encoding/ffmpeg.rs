@@ -7,17 +7,13 @@ use tokio::process::Command;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum EncodingMode {
+    #[default]
     PreserveSource,
     AsIs,
     Normal,
     Aggressive,
-}
-
-impl Default for EncodingMode {
-    fn default() -> Self {
-        Self::PreserveSource
-    }
 }
 
 impl EncodingMode {
@@ -584,7 +580,7 @@ pub async fn process_video(
     let source = probe_media(ffprobe_bin, input).await?;
     let mut warnings = Vec::new();
     let mut audio_transcoded;
-    let size_limit_enforced;
+
     let encoder_used;
     let mut gpu_fallback = false;
 
@@ -780,7 +776,7 @@ pub async fn process_video(
 
     // Step 3: Strict max-size encoding (GPU NVENC fast attempt first, then CPU two-pass fallback)
     let limit = max_size_bytes.ok_or_else(|| "Internal error: missing size limit".to_string())?;
-    size_limit_enforced = true;
+    let size_limit_enforced = true;
     audio_transcoded = source.has_audio;
     let mut last_size = 0u64;
 

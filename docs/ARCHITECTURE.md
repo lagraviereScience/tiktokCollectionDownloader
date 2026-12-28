@@ -26,7 +26,7 @@ flowchart LR
 ## Runtime Versioning & CI/CD
 - `Cargo.toml` (`[package].version`) is the authoritative version source (verified against `frontend/package.json` and release tags by `scripts/check-version-consistency.mjs`).
 - `GET /api/health` returns `{"status":"ok","database":true,"service":"exit-tiktok","version":"<CARGO_PKG_VERSION>"}`.
-- GitHub Actions pipelines live in `.github/workflows/{ci,release,deploy-production}.yml` with Dependabot in `.github/dependabot.yml`; full details are in [docs/RELEASING.md](RELEASING.md).
+- GitHub Actions pipelines live in `.github/workflows/{ci,release,deploy-production}.yml` with Dependabot in `.github/dependabot.yml`; full details are in [docs/RELEASING.md](RELEASING.md) and [docs/SELF_HOSTED_RUNNER.md](SELF_HOSTED_RUNNER.md).
 
 ## Persistent Job Lifecycle
 

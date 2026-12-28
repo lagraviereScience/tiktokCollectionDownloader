@@ -81,6 +81,7 @@ impl LinktreeCache {
     }
 }
 
+#[allow(dead_code)] // Metrics snapshot API exposed for diagnostics/tests.
 #[derive(Debug, Clone, Serialize)]
 pub struct LinktreeMetricsSnapshot {
     pub profiles_processed: u64,
@@ -115,6 +116,7 @@ pub struct LinktreeMetrics {
 }
 
 impl LinktreeMetrics {
+    #[allow(dead_code)] // Metrics snapshot API exposed for diagnostics/tests.
     pub fn snapshot(&self) -> LinktreeMetricsSnapshot {
         let profiles = self.profiles_processed.load(Ordering::Relaxed);
         let links = self.links_extracted.load(Ordering::Relaxed);
@@ -198,6 +200,7 @@ impl LinktreeFetcher {
         }
     }
 
+    #[allow(dead_code)] // Metrics snapshot API exposed for diagnostics/tests.
     pub fn metrics(&self) -> LinktreeMetricsSnapshot {
         self.metrics.snapshot()
     }

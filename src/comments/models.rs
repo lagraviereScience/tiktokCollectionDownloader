@@ -30,6 +30,7 @@ impl CommentStatus {
         }
     }
 
+    #[allow(dead_code)] // Symmetric DB helper kept alongside `as_str`.
     pub fn from_db(s: &str) -> Self {
         match s {
             "fetching" => Self::Fetching,
@@ -98,6 +99,7 @@ impl Default for CommentFetchOptions {
 #[derive(Debug, Clone)]
 pub struct RawComment {
     pub id: String,
+    #[allow(dead_code)] // Retained on RawComment for provider provenance and debugging.
     pub video_id: String,
     /// Root parent comment ID for replies (`None` or `"0"` for top-level comments).
     pub parent_id: Option<String>,
@@ -175,6 +177,7 @@ pub struct CommentCompleteness {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VideoCommentsArchive {
     pub schema_version: u32,
+    #[allow(dead_code)] // Retained on RawComment for provider provenance and debugging.
     pub video_id: String,
     pub archived_at: String,
     pub source: String,

@@ -31,7 +31,7 @@ pub struct AuthUser {
 pub fn validate_login(login: &str) -> Result<String, AppError> {
     let trimmed = login.trim();
     let len = trimmed.chars().count();
-    if len < MIN_LOGIN_LEN || len > MAX_LOGIN_LEN {
+    if !(MIN_LOGIN_LEN..=MAX_LOGIN_LEN).contains(&len) {
         return Err(AppError::BadRequest(format!(
             "Login must be between {MIN_LOGIN_LEN} and {MAX_LOGIN_LEN} characters"
         )));
@@ -48,7 +48,7 @@ pub fn validate_login(login: &str) -> Result<String, AppError> {
 /// Counts Unicode scalar values so frontend (Array.from(s).length) and backend agree.
 pub fn validate_password(password: &str) -> Result<(), AppError> {
     let len = password.chars().count();
-    if len < MIN_PASSWORD_LEN || len > MAX_PASSWORD_LEN {
+    if !(MIN_PASSWORD_LEN..=MAX_PASSWORD_LEN).contains(&len) {
         return Err(AppError::BadRequest(format!(
             "Password must be between {MIN_PASSWORD_LEN} and {MAX_PASSWORD_LEN} characters"
         )));
