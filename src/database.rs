@@ -183,6 +183,90 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         r#"
         CREATE INDEX IF NOT EXISTS idx_job_authors_job ON job_authors(job_id, status);
         "#,
+        r#"
+        CREATE TABLE IF NOT EXISTS linktree_snapshots (
+            id TEXT PRIMARY KEY,
+            user_id TEXT,
+            job_id TEXT,
+            author_key TEXT NOT NULL,
+            original_url TEXT NOT NULL,
+            canonical_url TEXT,
+            provider TEXT NOT NULL DEFAULT 'linktree',
+            username TEXT,
+            display_name TEXT,
+            bio_description TEXT,
+            is_verified INTEGER,
+            has_page_password INTEGER,
+            has_sensitive_content INTEGER,
+            country TEXT,
+            locale TEXT,
+            vertical TEXT,
+            tier TEXT,
+            linktree_created_at TEXT,
+            linktree_updated_at TEXT,
+            status TEXT NOT NULL,
+            extraction_method TEXT NOT NULL,
+            parser_version TEXT NOT NULL,
+            http_status INTEGER,
+            etag TEXT,
+            last_modified TEXT,
+            content_sha256 TEXT,
+            completeness REAL NOT NULL DEFAULT 0.0,
+            link_count INTEGER NOT NULL DEFAULT 0,
+            unique_destination_count INTEGER NOT NULL DEFAULT 0,
+            duplicate_link_count INTEGER NOT NULL DEFAULT 0,
+            social_link_count INTEGER NOT NULL DEFAULT 0,
+            warnings_json TEXT NOT NULL DEFAULT '[]',
+            source_fragment_json TEXT,
+            extracted_at TEXT NOT NULL,
+            last_successful_at TEXT,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE SET NULL
+        );
+        "#,
+        r#"
+        CREATE INDEX IF NOT EXISTS idx_linktree_snapshots_author ON linktree_snapshots(author_key, extracted_at DESC);
+        "#,
+        r#"
+        CREATE INDEX IF NOT EXISTS idx_linktree_snapshots_user ON linktree_snapshots(user_id, extracted_at DESC);
+        "#,
+        r#"
+        CREATE TABLE IF NOT EXISTS linktree_links (
+            id TEXT PRIMARY KEY,
+            snapshot_id TEXT NOT NULL,
+            author_key TEXT NOT NULL,
+            title TEXT,
+            description TEXT,
+            original_url TEXT NOT NULL,
+            normalized_url TEXT NOT NULL,
+            original_hostname TEXT NOT NULL,
+            registrable_domain TEXT NOT NULL,
+            resolved_hostname TEXT,
+            platform TEXT NOT NULL,
+            platform_confidence TEXT NOT NULL,
+            category TEXT NOT NULL,
+            category_basis TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            group_header TEXT,
+            link_type TEXT,
+            source_section TEXT NOT NULL,
+            icon_or_type TEXT,
+            thumbnail_url TEXT,
+            is_active INTEGER,
+            is_locked INTEGER,
+            is_duplicate INTEGER NOT NULL DEFAULT 0,
+            duplicate_of_id TEXT,
+            validation_status TEXT NOT NULL,
+            extracted_at TEXT NOT NULL,
+            FOREIGN KEY (snapshot_id) REFERENCES linktree_snapshots(id) ON DELETE CASCADE
+        );
+        "#,
+        r#"
+        CREATE INDEX IF NOT EXISTS idx_linktree_links_snapshot ON linktree_links(snapshot_id, position);
+        "#,
+        r#"
+        CREATE INDEX IF NOT EXISTS idx_linktree_links_platform ON linktree_links(platform, category);
+        "#,
     ];
 
     for sql in stmts {

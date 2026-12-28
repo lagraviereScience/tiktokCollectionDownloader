@@ -53,6 +53,21 @@ On container startup, `recover_interrupted_jobs()` resets any job in `discoverin
 - Videos interrupted mid-`fetching` comments revert to `pending`.
 - Completed videos remain `completed` so work is never duplicated.
 
+## Linktree Structured Extraction & Sociological Research Dataset (`v0.14.0`)
+- **HTTP 403 root-cause finding (empirically verified)**:
+  - Python `urllib` (even on `https://linktr.ee/robots.txt` with an honest research User-Agent) received `HTTP 403 server=Varnish` (empty body).
+  - Standard `curl` (no stealth, no impersonation, no cookies) received `HTTP 200 OK` (268 KB) for both `--http1.1` and `--http2`, both from the Linux host and from inside the running `exit-tiktok` container, with `ETag` support.
+  - Linktree has no general-purpose public REST API for reading arbitrary profiles. Accordingly, Exit TikTok uses an honest SSRF-safe HTTP client (`reqwest` `rustls-tls`, zero TLS spoofing/CAPTCHA bypass/proxy rotation/cookies) and provides an authorized researcher import endpoint (`POST /api/linktree/import`) for saved public HTML or `__NEXT_DATA__` JSON payloads.
+- **Modular backend (`src/linktree/`, `src/api/linktree.rs`)**:
+  - `models.rs`: exhaustive 10-state `LinktreeExtractionStatus` (`complete`, `partial`, `no_links_found`, `temporarily_unavailable`, `access_denied`, `rate_limited`, `unsupported_structure`, `invalid_url`, `network_failure`, `parse_failure`), `PlatformConfidence` (`confirmed`, `high_confidence_domain`, `heuristic`, `unknown`), `LinktreeProfileSnapshot`, `LinktreeLinkRecord`, `LinktreeSnapshotDiff`, SHA-256 helpers, and `compute_snapshot_diff()`.
+  - `classifier.rs`: embedded common Public Suffix List subset (`extract_registrable_domain`) and extensible 35+ platform registry (`PLATFORM_RULES`) distinguishing original host, registrable domain, resolved host, platform, confidence, category, and exact classification basis.
+  - `parser.rs`: 5-strategy parser (`__NEXT_DATA__`, raw JSON import, generic hydration JSON, JSON-LD `significantLink`/`sameAs`, semantic HTML `<a href>` + OG/canonical fallback) extracting `links`, `pinnedLinks`, `shopLinks`, `pageLinks`, `socialLinks`, `leapLink`, `HEADER`/`GROUP` section context, preserving query params verbatim, retaining duplicates with `is_duplicate`/`duplicate_of_id`, computing completeness & SHA-256 provenance, and storing sanitized structural fragments only.
+  - `fetcher.rs`: shared SSRF-safe `LinktreeFetcher` (uses `build_safe_client()` + `SafeDnsResolver` + `.no_proxy()`), in-memory `LinktreeCache` with conditional `If-None-Match`/`If-Modified-Since` (`304 Not Modified`), per-domain pacing gate, bounded concurrency (`2`), and operational telemetry (`GET /api/linktree/metrics`).
+  - `exports.rs`: RFC 4180 CSV generators (`render_authors_csv`, `render_profiles_csv`, `render_links_csv`, `render_platform_summary_csv`) with pseudonymize toggle ON by default plus machine-readable `build_data_dictionary()`.
+- **Database (`src/database.rs`)**: additive versioned tables `linktree_snapshots` and `linktree_links` (`idx_linktree_snapshots_author`, `idx_linktree_snapshots_user`, `idx_linktree_links_snapshot`, `idx_linktree_links_platform`) — snapshots are append-only historical observations for longitudinal diffs.
+- **Archive schema (`src/archives/zip_builder.rs`)**: `ArchiveManifest` `schema_version: 4`, `ArchiveIndex` `schemaVersion: 3`, packs `research/{authors.csv,linktree_profiles.csv,linktree_links.csv,platform_summary.csv,data_dictionary.json,linktree_dataset.json,linktree_dataset.js}` (`window.ExitTikTokLinktree = ...;` via `escape_json_for_js()`), embeds `linktree_profiles[]` inside `authors/<id>.json` (`schema_version: 2`), and validates every research JSON/JS asset in `validate_archive_zip()`. Backward compatible with `schemaVersion: 1` and `2` archives.
+- **LocalApp (`offline-viewer/assets/js/linktree_stats.js`, `authors.js`, `stats.js`, `app.js`)**: 8th **Your Statistics** tab **Linktree & External Presence** displaying explicit sample sizes & denominators on every metric, 10-status missing-data chart/table (excluding 403/failures from averages), link-count histogram, platform prevalence/position/co-occurrence/duplicate tables, destination categories, registrable domains, longitudinal snapshot diffs, and local Blob CSV/JSON/Data-Dictionary exports with pseudonymization ON by default.
+
 ## Author Profile Archiving, ReplicatedBio & Your Statistics (`v0.12.0` / hardened in `v0.13.0`)
 - **Modular SSRF-safe extractor (`src/authors/`)**:
   - `mod.rs`: `AuthorProfileSnapshot`, `AuthorLink`, `sanitize_tiktok_handle()` (strict `[A-Za-z0-9._]`, no `..`), `sanitize_tiktok_user_id()`, `compute_author_key_for_video()` (prefers numeric TikTok user ID `id:<uid>`, falls back to `handle:<lowercase>`, or unique `unknown:<video_id>` so unidentified creators are never merged), and capped Unicode `extract_hashtags()`.
@@ -196,3 +211,6 @@ Collection discovery -> DownloadScheduler (global <= 20, default 6, per-origin <
 - `POST /api/jobs/:id/cancel`
 - `GET /api/jobs/:id/events` — Server-Sent Events stream
 - `GET /api/jobs/:id/archive` — Range-capable ZIP download
+- `POST /api/linktree/import` — authorized researcher import of saved public Linktree HTML/JSON (max 3 MiB, auth + CSRF Origin checked)
+- `GET /api/linktree/snapshots` — user-scoped historical Linktree snapshots & longitudinal diff (`?author_key=...`)
+- `GET /api/linktree/metrics` — operational Linktree fetcher telemetry

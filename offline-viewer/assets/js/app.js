@@ -243,7 +243,7 @@
     if (!raw || typeof raw !== "object") {
       return { error: "Archive index is missing or not an object." };
     }
-    if (raw.schemaVersion !== 1 && raw.schemaVersion !== 2) {
+    if (raw.schemaVersion !== 1 && raw.schemaVersion !== 2 && raw.schemaVersion !== 3) {
       return { error: `Unsupported archive index schema version: ${String(raw.schemaVersion)}.` };
     }
     if (!Array.isArray(raw.collections)) {
@@ -362,11 +362,15 @@
         avoid_h265: Boolean(raw.avoidH265),
         comments_included: Boolean(raw.commentsIncluded),
         authors_included: Boolean(raw.authorsIncluded || authors.length > 0),
+        linktree_included: Boolean(raw.linktreeIncluded),
+        linktree_dataset: window.ExitTikTokLinktree || null,
         total_collections: collections.length,
         total_videos: seenVidIds.size,
         total_authors: Number(raw.totalAuthors || authors.length),
         authors_complete: Number(raw.authorsComplete || 0),
         authors_failed: Number(raw.authorsFailed || 0),
+        linktree_profiles_total: Number(raw.linktreeProfilesTotal || 0),
+        linktree_links_total: Number(raw.linktreeLinksTotal || 0),
         failed_videos: Number(raw.failedVideos || 0),
         total_text_comments: Number(raw.totalTextComments || 0),
         total_replies: Number(raw.totalReplies || 0),
@@ -756,6 +760,14 @@
       } else {
         normalizedMap.set(k, v);
       }
+    }
+
+    if (!manifest.linktree_dataset && normalizedMap.has("research/linktree_dataset.json")) {
+      try {
+        const ltFile = await getFileFromEntry(normalizedMap.get("research/linktree_dataset.json"));
+        if (mySeq !== state.archiveLoadSeq) return;
+        manifest.linktree_dataset = JSON.parse(await ltFile.text());
+      } catch (_) {}
     }
 
     resetLoadedArchive();

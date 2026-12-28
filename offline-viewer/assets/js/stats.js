@@ -759,6 +759,7 @@
       ["themes", "Themes & Topics"],
       ["hashtags", "Hashtags & Keywords"],
       ["content", "Content & Storage"],
+      ["linktree", "Linktree & External Presence"],
     ];
     const secNav = el("div", "stats-section-nav");
     secNav.setAttribute("role", "tablist");
@@ -784,6 +785,11 @@
       themes: renderThemesSection,
       hashtags: renderHashtagsSection,
       content: renderContentSection,
+      linktree: (b, _f, _a, m, o, rr) => {
+        if (window.ExitTikTokLinktreeStatsUI && window.ExitTikTokLinktreeStatsUI.renderLinktreeSection) {
+          window.ExitTikTokLinktreeStatsUI.renderLinktreeSection(b, m, m.linktree_dataset || null, o, rr);
+        }
+      },
     };
     (renderers[statsState.section] || renderOverview)(body, filtered, allRecords, manifest, opts, rerender);
 

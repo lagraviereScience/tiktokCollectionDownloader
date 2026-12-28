@@ -8,6 +8,7 @@ mod database;
 mod downloads;
 mod encoding;
 mod errors;
+mod linktree;
 mod retention;
 mod storage;
 mod tiktok;
@@ -118,6 +119,9 @@ async fn main() -> anyhow::Result<()> {
             "/api/profiles/recent/:id",
             delete(api::recent_profiles::delete_recent_profile_handler),
         )
+        .route("/api/linktree/import", post(api::linktree::import_linktree_handler))
+        .route("/api/linktree/snapshots", get(api::linktree::list_linktree_snapshots_handler))
+        .route("/api/linktree/metrics", get(api::linktree::get_linktree_metrics_handler))
         .route("/api/jobs", post(api::jobs::create_job).get(api::jobs::list_jobs))
         .route("/api/jobs/:id", get(api::jobs::get_job).delete(api::jobs::delete_job))
         .route("/api/jobs/:id/events", get(api::jobs::job_events))

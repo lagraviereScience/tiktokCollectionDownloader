@@ -748,6 +748,84 @@
     }
     card.appendChild(linksSection);
 
+    // Structured Linktree Research Snapshots (when present in schema v2+)
+    const ltProfiles = Array.isArray(data.linktree_profiles) ? data.linktree_profiles : [];
+    if (ltProfiles.length > 0) {
+      const ltSection = el("section", "bio-section");
+      ltSection.appendChild(el("h2", "bio-section-title", "Structured Linktree metadata"));
+      for (const lp of ltProfiles) {
+        const box = el("div", "lt-bio-box");
+        const metaRow = el("div", "lt-bio-meta");
+        metaRow.appendChild(el("span", `status-pill ${lp.status === "complete" ? "status-complete" : lp.status === "access_denied" ? "status-partial" : "status-muted"}`, String(lp.status || "").replace(/_/g, " ")));
+        if (lp.extraction_method && lp.extraction_method !== "none") {
+          metaRow.appendChild(el("span", "bio-source-pill", lp.extraction_method));
+        }
+        if (lp.parser_version) {
+          metaRow.appendChild(el("span", "bio-id-chip", lp.parser_version));
+        }
+        if (typeof lp.completeness === "number") {
+          metaRow.appendChild(el("span", "bio-id-chip tabular", `Completeness ${Math.round(lp.completeness * 100)}%`));
+        }
+        if (lp.content_sha256) {
+          metaRow.appendChild(el("span", "bio-id-chip", `SHA-256 ${String(lp.content_sha256).slice(0, 12)}…`));
+        }
+        box.appendChild(metaRow);
+
+        const lpLinks = Array.isArray(lp.links) ? lp.links : [];
+        if (lpLinks.length > 0) {
+          const ul = el("ul", "bio-link-list");
+          for (const item of lpLinks) {
+            const li = el("li", "bio-link-item");
+            const top = el("div", "bio-link-top");
+            if (isSafeExternalUrl(item.original_url)) {
+              const a = document.createElement("a");
+              a.href = item.original_url;
+              a.target = "_blank";
+              a.rel = "noopener noreferrer";
+              a.className = "bio-link-anchor";
+              a.append(item.title || item.original_url, " ", createExternalIcon(), el("span", "sr-only", " (opens in a new tab)"));
+              top.appendChild(a);
+            } else {
+              top.appendChild(el("span", "bio-link-anchor", item.title || item.original_url || "Link"));
+            }
+            if (item.platform && item.platform !== "unknown") {
+              top.appendChild(el("span", "lt-chip lt-chip-platform", item.platform));
+            }
+            if (item.category) {
+              top.appendChild(el("span", "lt-chip", String(item.category).replace(/_/g, " ")));
+            }
+            if (item.platform_confidence) {
+              top.appendChild(el("span", "lt-chip", String(item.platform_confidence).replace(/_/g, " ")));
+            }
+            if (item.is_duplicate) {
+              top.appendChild(el("span", "status-pill status-partial", "duplicate"));
+            }
+            if (item.thumbnail_url) {
+              top.appendChild(el("span", "bio-source-pill", "thumbnail recorded"));
+            }
+            li.appendChild(top);
+            const subParts = [];
+            if (item.position) subParts.push(`#${item.position}`);
+            if (item.registrable_domain) subParts.push(item.registrable_domain);
+            if (item.group_header) subParts.push(`Group: ${item.group_header}`);
+            if (item.source_section) subParts.push(item.source_section);
+            if (subParts.length) {
+              li.appendChild(el("div", "bio-link-url", subParts.join(" · ")));
+            }
+            if (item.description) {
+              li.appendChild(el("div", "bio-link-desc", item.description));
+            }
+            ul.appendChild(li);
+          }
+          box.appendChild(ul);
+        } else if (Array.isArray(lp.warnings) && lp.warnings.length > 0) {
+          box.appendChild(el("p", "bio-empty", lp.warnings.join(" · ")));
+        }
+        ltSection.appendChild(box);
+      }
+      card.appendChild(ltSection);
+    }
+
     // Author archive statistics
     const statsData = (doc && doc.statistics) || null;
     const totalComments = statsData

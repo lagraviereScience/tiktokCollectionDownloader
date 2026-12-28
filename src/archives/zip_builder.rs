@@ -18,11 +18,14 @@ pub struct ArchiveManifest {
     pub avoid_h265: bool,
     pub comments_included: bool,
     pub authors_included: bool,
+    pub linktree_included: bool,
     pub total_collections: usize,
     pub total_videos: usize,
     pub total_authors: usize,
     pub authors_complete: usize,
     pub authors_failed: usize,
+    pub linktree_profiles_total: usize,
+    pub linktree_links_total: usize,
     pub failed_videos: usize,
     pub total_text_comments: usize,
     pub total_replies: usize,
@@ -121,6 +124,11 @@ pub struct AuthorFileToPack {
     pub disk_path: PathBuf,
 }
 
+pub struct ResearchFileToPack {
+    pub archive_path: String,
+    pub disk_path: PathBuf,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveIndexAuthor {
@@ -172,16 +180,21 @@ pub struct ArchiveIndex {
     pub avoid_h265: bool,
     pub comments_included: bool,
     pub authors_included: bool,
+    pub linktree_included: bool,
     pub total_collections: usize,
     pub total_videos: usize,
     pub total_authors: usize,
     pub authors_complete: usize,
     pub authors_failed: usize,
+    pub linktree_profiles_total: usize,
+    pub linktree_links_total: usize,
     pub failed_videos: usize,
     pub total_text_comments: usize,
     pub total_replies: usize,
     pub statistics_path: String,
     pub statistics_script_path: String,
+    pub linktree_dataset_path: Option<String>,
+    pub linktree_dataset_script_path: Option<String>,
     pub authors: Vec<ArchiveIndexAuthor>,
     pub collections: Vec<ArchiveIndexCollection>,
 }
@@ -404,7 +417,7 @@ pub fn build_archive_index(
     };
 
     Ok(ArchiveIndex {
-        schema_version: 2,
+        schema_version: 3,
         manifest_schema_version: manifest.schema_version,
         archive_name,
         generated_at: manifest.generated_at.clone(),
@@ -415,16 +428,29 @@ pub fn build_archive_index(
         avoid_h265: manifest.avoid_h265,
         comments_included: manifest.comments_included,
         authors_included: manifest.authors_included,
+        linktree_included: manifest.linktree_included,
         total_collections: collections.len(),
         total_videos: seen_unique_vid_ids.len(),
         total_authors: authors.len(),
         authors_complete: manifest.authors_complete,
         authors_failed: manifest.authors_failed,
+        linktree_profiles_total: manifest.linktree_profiles_total,
+        linktree_links_total: manifest.linktree_links_total,
         failed_videos: manifest.failed_videos,
         total_text_comments: manifest.total_text_comments,
         total_replies: manifest.total_replies,
         statistics_path: "./statistics/summary.json".to_string(),
         statistics_script_path: "./statistics/summary.js".to_string(),
+        linktree_dataset_path: if manifest.linktree_included {
+            Some("./research/linktree_dataset.json".to_string())
+        } else {
+            None
+        },
+        linktree_dataset_script_path: if manifest.linktree_included {
+            Some("./research/linktree_dataset.js".to_string())
+        } else {
+            None
+        },
         authors,
         collections,
     })
@@ -509,6 +535,15 @@ pub fn render_stats_js(summary: &ArchiveStatsSummary) -> Result<String, String> 
     Ok(format!("window.ExitTikTokStats = {};\n", escape_json_for_js(&raw)))
 }
 
+pub fn render_linktree_dataset_js(raw_json: &str) -> Result<String, String> {
+    let _: serde_json::Value = serde_json::from_str(raw_json)
+        .map_err(|e| format!("Linktree research dataset JSON is invalid: {e}"))?;
+    Ok(format!(
+        "window.ExitTikTokLinktree = {};\n",
+        escape_json_for_js(raw_json)
+    ))
+}
+
 pub fn render_archive_index_js(index: &ArchiveIndex) -> Result<String, String> {
     let raw = serde_json::to_string_pretty(index)
         .map_err(|e| format!("Failed to serialize archive index: {e}"))?;
@@ -561,6 +596,7 @@ pub fn build_archive_zip<FP, FV>(
     videos: &[VideoToPack],
     comment_files: &[CommentFileToPack],
     author_files: &[AuthorFileToPack],
+    research_files: &[ResearchFileToPack],
     mut on_progress: FP,
     mut on_validating: FV,
 ) -> Result<u64, String>
@@ -618,6 +654,12 @@ where
         let len = std::fs::metadata(&af.disk_path).map(|m| m.len()).unwrap_or(0);
         total_bytes += len * 2; // .json + .js wrapper
         total_files += 2;
+    }
+    for rf in research_files {
+        let len = std::fs::metadata(&rf.disk_path).map(|m| m.len()).unwrap_or(0);
+        let mult = if rf.archive_path == "research/linktree_dataset.json" { 2 } else { 1 };
+        total_bytes += len * mult;
+        total_files += mult as usize;
     }
     if offline_viewer_dir.exists() {
         let (vb, vf) = sum_dir_bytes(offline_viewer_dir);
@@ -844,6 +886,52 @@ where
     files_packed += 1;
     report(bytes_written, files_packed);
 
+    // 4e. Pack research-grade CSV exports, data dictionary, and Linktree dataset (.json + .js)
+    for rf in research_files {
+        if !is_safe_archive_path(&rf.archive_path) {
+            let _ = std::fs::remove_file(tmp_zip);
+            return Err(format!("Refusing unsafe research archive path: {}", rf.archive_path));
+        }
+        let raw_bytes = std::fs::read(&rf.disk_path).map_err(|e| {
+            let _ = std::fs::remove_file(tmp_zip);
+            format!("Failed to read research file {:?}: {e}", rf.disk_path)
+        })?;
+        zip.start_file(format!("{root}/{}", rf.archive_path), deflate_opts)
+            .map_err(|e| {
+                let _ = std::fs::remove_file(tmp_zip);
+                format!("ZIP write error (research header): {e}")
+            })?;
+        zip.write_all(&raw_bytes).map_err(|e| {
+            let _ = std::fs::remove_file(tmp_zip);
+            format!("ZIP write error (research data): {e}")
+        })?;
+        bytes_written += raw_bytes.len() as u64;
+        files_packed += 1;
+
+        if rf.archive_path == "research/linktree_dataset.json" {
+            let raw_str = std::str::from_utf8(&raw_bytes).map_err(|e| {
+                let _ = std::fs::remove_file(tmp_zip);
+                format!("Research Linktree dataset is not valid UTF-8: {e}")
+            })?;
+            let wrapper_js = render_linktree_dataset_js(raw_str).map_err(|e| {
+                let _ = std::fs::remove_file(tmp_zip);
+                e
+            })?;
+            zip.start_file(format!("{root}/research/linktree_dataset.js"), deflate_opts)
+                .map_err(|e| {
+                    let _ = std::fs::remove_file(tmp_zip);
+                    format!("ZIP write error (linktree dataset js header): {e}")
+                })?;
+            zip.write_all(wrapper_js.as_bytes()).map_err(|e| {
+                let _ = std::fs::remove_file(tmp_zip);
+                format!("ZIP write error (linktree dataset js data): {e}")
+            })?;
+            bytes_written += wrapper_js.len() as u64;
+            files_packed += 1;
+        }
+        report(bytes_written, files_packed);
+    }
+
     let mut finished = zip.finish().map_err(|e| {
         let _ = std::fs::remove_file(tmp_zip);
         format!("Failed to finalize ZIP: {e}")
@@ -860,7 +948,7 @@ where
 
     // 5. Mandatory integrity validation BEFORE publishing archive.zip
     on_validating();
-    if let Err(e) = validate_archive_zip(tmp_zip, root, videos, comment_files, author_files) {
+    if let Err(e) = validate_archive_zip(tmp_zip, root, videos, comment_files, author_files, research_files) {
         let _ = std::fs::remove_file(tmp_zip);
         return Err(format!("ZIP validation failed: {e}"));
     }
@@ -895,6 +983,7 @@ pub fn validate_archive_zip(
     videos: &[VideoToPack],
     comment_files: &[CommentFileToPack],
     author_files: &[AuthorFileToPack],
+    research_files: &[ResearchFileToPack],
 ) -> Result<(), String> {
     const MAX_JSON_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
     let meta = std::fs::metadata(zip_path).map_err(|e| format!("Cannot stat archive: {e}"))?;
@@ -942,6 +1031,7 @@ pub fn validate_archive_zip(
         "assets/js/app.js",
         "assets/js/authors.js",
         "assets/js/stats.js",
+        "assets/js/linktree_stats.js",
     ] {
         let full = format!("{root}/{req_asset}");
         if !entries.contains(&full) {
@@ -953,7 +1043,7 @@ pub fn validate_archive_zip(
     let manifest_val: serde_json::Value = serde_json::from_str(&manifest_text)
         .map_err(|e| format!("manifest.json inside ZIP is invalid JSON: {e}"))?;
     let m_schema = manifest_val["schema_version"].as_u64().unwrap_or(0);
-    if m_schema != 3 {
+    if m_schema != 3 && m_schema != 4 {
         return Err(format!("Unexpected manifest schema_version: {m_schema}"));
     }
 
@@ -965,8 +1055,9 @@ pub fn validate_archive_zip(
         .ok_or_else(|| "archive-index.js has unexpected bootstrap format".to_string())?;
     let idx_val: serde_json::Value = serde_json::from_str(json_body)
         .map_err(|e| format!("archive-index.js payload is invalid JSON: {e}"))?;
-    if idx_val["schemaVersion"].as_u64() != Some(2) {
-        return Err("archive-index.js schemaVersion must be 2".to_string());
+    let i_schema = idx_val["schemaVersion"].as_u64().unwrap_or(0);
+    if i_schema != 2 && i_schema != 3 {
+        return Err(format!("archive-index.js schemaVersion must be 2 or 3 (got {i_schema})"));
     }
     if idx_val["manifestSchemaVersion"].as_u64() != Some(m_schema) {
         return Err("archive-index.js manifestSchemaVersion does not match manifest.json".to_string());
@@ -1040,6 +1131,31 @@ pub fn validate_archive_zip(
         let aj_text = read_entry_capped(&mut archive, &expected_js)?;
         if !aj_text.contains("window.ExitTikTokAuthors") {
             return Err(format!("Author script '{expected_js}' missing bootstrap wrapper"));
+        }
+    }
+    for rf in research_files {
+        let expected = format!("{root}/{}", rf.archive_path);
+        if !entries.contains(&expected) {
+            return Err(format!("Missing research entry in archive: {expected}"));
+        }
+        if rf.archive_path.ends_with(".json") {
+            let r_text = read_entry_capped(&mut archive, &expected)?;
+            let _: serde_json::Value = serde_json::from_str(&r_text)
+                .map_err(|e| format!("Research JSON '{expected}' is invalid: {e}"))?;
+        }
+        if rf.archive_path == "research/linktree_dataset.json" {
+            let expected_js = format!("{root}/research/linktree_dataset.js");
+            if !entries.contains(&expected_js) {
+                return Err(format!("Missing Linktree research script entry: {expected_js}"));
+            }
+            let rj_text = read_entry_capped(&mut archive, &expected_js)?;
+            let rj_body = rj_text
+                .trim()
+                .strip_prefix("window.ExitTikTokLinktree = ")
+                .and_then(|s| s.strip_suffix(';'))
+                .ok_or_else(|| "research/linktree_dataset.js has unexpected bootstrap format".to_string())?;
+            let _: serde_json::Value = serde_json::from_str(rj_body)
+                .map_err(|e| format!("research/linktree_dataset.js payload is invalid JSON: {e}"))?;
         }
     }
 
@@ -1176,11 +1292,14 @@ mod tests {
             avoid_h265: false,
             comments_included: false,
             authors_included: true,
+            linktree_included: false,
             total_collections: 1,
             total_videos: 2,
             total_authors: 0,
             authors_complete: 0,
             authors_failed: 0,
+            linktree_profiles_total: 0,
+            linktree_links_total: 0,
             failed_videos: 0,
             total_text_comments: 0,
             total_replies: 0,
@@ -1230,6 +1349,7 @@ mod tests {
         std::fs::write(viewer_dir.join("assets/js/app.js"), b"").unwrap();
         std::fs::write(viewer_dir.join("assets/js/authors.js"), b"").unwrap();
         std::fs::write(viewer_dir.join("assets/js/stats.js"), b"").unwrap();
+        std::fs::write(viewer_dir.join("assets/js/linktree_stats.js"), b"").unwrap();
 
         let vid_file = dir.join("v1.mp4");
         std::fs::write(&vid_file, b"fake-mp4-data").unwrap();
@@ -1241,7 +1361,7 @@ mod tests {
 
         let manifest = ArchiveManifest {
             app: "Exit TikTok".to_string(),
-            schema_version: 3,
+            schema_version: 4,
             generated_at: "2026-12-27T14:00:00Z".to_string(),
             profile_username: "demo".to_string(),
             profile_url: "https://www.tiktok.com/@demo".to_string(),
@@ -1250,11 +1370,14 @@ mod tests {
             avoid_h265: false,
             comments_included: true,
             authors_included: true,
+            linktree_included: true,
             total_collections: 1,
             total_videos: 1,
             total_authors: 1,
             authors_complete: 1,
             authors_failed: 0,
+            linktree_profiles_total: 1,
+            linktree_links_total: 1,
             failed_videos: 0,
             total_text_comments: 0,
             total_replies: 0,
@@ -1317,6 +1440,10 @@ mod tests {
 
         let author_file = dir.join("author-001.json");
         std::fs::write(&author_file, br#"{"schema_version":1,"author_id":"author-001","bio":"Hi </script>","links":[]}"#).unwrap();
+        let lt_dataset_file = dir.join("linktree_dataset.json");
+        std::fs::write(&lt_dataset_file, br#"{"schema_version":1,"profiles":[],"snapshots":[],"diffs":[]}"#).unwrap();
+        let lt_csv_file = dir.join("linktree_profiles.csv");
+        std::fs::write(&lt_csv_file, b"snapshot_id,author_id\n").unwrap();
 
         let mut saw_validating = false;
         let mut saw_progress = false;
@@ -1338,6 +1465,16 @@ mod tests {
                 archive_path: "authors/author-001.json".to_string(),
                 disk_path: author_file,
             }],
+            &[
+                ResearchFileToPack {
+                    archive_path: "research/linktree_dataset.json".to_string(),
+                    disk_path: lt_dataset_file,
+                },
+                ResearchFileToPack {
+                    archive_path: "research/linktree_profiles.csv".to_string(),
+                    disk_path: lt_csv_file,
+                },
+            ],
             |p| {
                 if p.files_packed > 0 {
                     saw_progress = true;
@@ -1356,7 +1493,7 @@ mod tests {
         // Corrupt ZIP must fail validation cleanly
         let bad = dir.join("bad.zip");
         std::fs::write(&bad, b"not a zip").unwrap();
-        assert!(validate_archive_zip(&bad, "Exit-TikTok-Archive", &[], &[], &[]).is_err());
+        assert!(validate_archive_zip(&bad, "Exit-TikTok-Archive", &[], &[], &[], &[]).is_err());
 
         let f = File::open(&final_zip).unwrap();
         let mut archive = zip::ZipArchive::new(f).unwrap();
@@ -1370,6 +1507,9 @@ mod tests {
         assert!(names.contains(&"Exit-TikTok-Archive/authors/author-001.js".to_string()));
         assert!(names.contains(&"Exit-TikTok-Archive/statistics/summary.json".to_string()));
         assert!(names.contains(&"Exit-TikTok-Archive/statistics/summary.js".to_string()));
+        assert!(names.contains(&"Exit-TikTok-Archive/research/linktree_dataset.json".to_string()));
+        assert!(names.contains(&"Exit-TikTok-Archive/research/linktree_dataset.js".to_string()));
+        assert!(names.contains(&"Exit-TikTok-Archive/research/linktree_profiles.csv".to_string()));
 
         // Verify archive-index.js contents and relative paths
         let mut idx_text = String::new();
@@ -1385,7 +1525,8 @@ mod tests {
             .strip_suffix(';')
             .unwrap();
         let parsed: serde_json::Value = serde_json::from_str(json_part).unwrap();
-        assert_eq!(parsed["schemaVersion"], 2);
+        assert_eq!(parsed["schemaVersion"], 3);
+        assert_eq!(parsed["linktreeDatasetScriptPath"], "./research/linktree_dataset.js");
         assert_eq!(parsed["authors"][0]["profileScriptPath"], "./authors/author-001.js");
         assert_eq!(parsed["collections"][0]["videos"][0]["authorId"], "author-001");
         assert_eq!(

@@ -44,15 +44,20 @@ links, expanded Linktree/link-aggregator links (when accessible), snapshot
 timestamp, and their archived videos. Author snapshots live in
 `authors/<author_id>.json` and `authors/<author_id>.js`.
 
-Your Statistics:
+Your Statistics & Linktree Research Exports:
 Open the "Your Statistics" tab to explore Overview KPIs (distinguishing unique
 videos from Collection memberships), publication timeline charts (Year / Month /
 Week / Day / Hour with a UTC/Local display toggle; date-only posts are excluded
 from hour-of-day), author rankings & Author × Collection heatmap, Collection
 storage comparisons, locally inferred multilingual themes, hashtags &
 co-occurrence pairs, keywords, duration/orientation/codec insights, video
-compression savings (distinct from ZIP compression), and a filtered drilldown
-video list. Click any table column header to sort numerically or alphabetically.
+compression savings (distinct from ZIP compression), and **Linktree & External
+Presence** (explicit sample sizes/denominators, 10-status missing-data chart
+where HTTP 403/failures are never counted as zeros, platform prevalence &
+co-occurrence, destination categories, position analysis, duplicate retention,
+longitudinal snapshot diffs, and local CSV/JSON/Data-Dictionary exports with
+pseudonymization enabled by default). Click any table column header to sort
+numerically or alphabetically. Research files live under `research/`.
 Everything runs 100% offline.
 
 Privacy:
