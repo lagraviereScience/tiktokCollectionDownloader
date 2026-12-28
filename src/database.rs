@@ -1,6 +1,4 @@
 use std::path::Path;
-use std::str::FromStr;
-
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
     SqlitePool,
@@ -8,11 +6,11 @@ use sqlx::{
 
 pub async fn init_db(db_path: &Path) -> Result<SqlitePool, sqlx::Error> {
     if let Some(parent) = db_path.parent() {
-        std::fs::create_dir_all(parent).ok();
+        tokio::fs::create_dir_all(parent).await.ok();
     }
 
-    let url = format!("sqlite://{}", db_path.display());
-    let options = SqliteConnectOptions::from_str(&url)?
+    let options = SqliteConnectOptions::new()
+        .filename(db_path)
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
@@ -269,6 +267,18 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
+
+    // Uniqueness & query indexes for crash-recovery idempotency and author lookups.
+    // Log warnings if legacy pre-existing rows violate uniqueness instead of crashing startup.
+    for idx_sql in [
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_job_collections_unique ON job_collections(job_id, collection_id);",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_job_videos_unique_per_col ON job_videos(job_id, job_collection_id, video_id);",
+        "CREATE INDEX IF NOT EXISTS idx_job_videos_job_author ON job_videos(job_id, author_key);",
+    ] {
+        if let Err(e) = sqlx::query(idx_sql).execute(pool).await {
+            tracing::warn!(sql = idx_sql, error = %e, "could not create optional index on existing database");
+        }
+    }
 
     // Safe backfill for existing terminal jobs that have a valid finished_at timestamp.
     // Jobs without a reliable finished_at are NOT deleted automatically (conservative fallback).

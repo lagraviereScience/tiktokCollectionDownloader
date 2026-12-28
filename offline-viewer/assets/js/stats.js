@@ -46,10 +46,12 @@
     hashtag: "",
     keyword: "",
     timelineGran: "month", // year | month | week | day | hour
+    tzMode: "utc", // utc | local
     authorChartLimit: 10,
     authorSort: "count-desc",
     authorFilter: "",
     tablePage: 1,
+    tableSortMap: {}, // tableId -> { colIdx, dir: 'asc'|'desc' }
     drillPage: 1,
     drillSort: "date-desc",
     cachedKey: "",
@@ -194,6 +196,39 @@
     return { key: "1,000+", order: 6 };
   }
 
+  function getUniqueRecords(records) {
+    const seen = new Set();
+    const out = [];
+    for (const r of records) {
+      if (seen.has(r.video.id)) continue;
+      seen.add(r.video.id);
+      out.push(r);
+    }
+    return out;
+  }
+
+  function formatDateBucket(dateInfo, gran, tzMode) {
+    if (!dateInfo) return null;
+    if (!dateInfo.hasTime || tzMode === "utc") {
+      if (gran === "year") return dateInfo.yearKey;
+      if (gran === "month") return dateInfo.monthKey;
+      if (gran === "week") return isoWeekKey(dateInfo.dt);
+      if (gran === "day") return dateInfo.dayKey;
+      return `${String(dateInfo.dt.getUTCHours()).padStart(2, "0")}:00`;
+    }
+    const dt = dateInfo.dt;
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, "0");
+    const d = String(dt.getDate()).padStart(2, "0");
+    if (gran === "year") return String(y);
+    if (gran === "month") return `${y}-${m}`;
+    if (gran === "day") return `${y}-${m}-${d}`;
+    if (gran === "week") {
+      return isoWeekKey(new Date(Date.UTC(y, dt.getMonth(), dt.getDate())));
+    }
+    return `${String(dt.getHours()).padStart(2, "0")}:00`;
+  }
+
   function buildRecords(manifest) {
     const cacheKey = `${manifest.generated_at || ""}:${manifest.total_videos || 0}:${manifest.total_collections || 0}:${(manifest.authors || []).length}`;
     if (statsState.cachedKey === cacheKey && statsState.cachedRecords) {
@@ -207,13 +242,15 @@
     const records = [];
     for (const col of manifest.collections || []) {
       for (const v of col.videos || []) {
-        const authorId = v.author_id || (v.uploader ? `handle:${String(v.uploader).toLowerCase()}` : "author-unknown");
-        const authorObj = authorsById.get(authorId) || {
+        const isUnknown = window.ExitTikTokAuthorsUI.isUnknownAuthorId(v.author_id) && !v.uploader;
+        const rawAuthorId = v.author_id || (v.uploader ? `handle:${String(v.uploader).toLowerCase()}` : null);
+        const authorId = isUnknown ? null : rawAuthorId;
+        const authorObj = authorId ? (authorsById.get(authorId) || {
           id: authorId,
           display_name: v.uploader ? `@${v.uploader}` : "Unknown creator",
           username: v.uploader || null,
           verified: false,
-        };
+        }) : null;
         const textSource = v.description || v.title || "";
         const hashtags = Array.isArray(v.hashtags) && v.hashtags.length
           ? v.hashtags
@@ -229,8 +266,8 @@
           video: v,
           collection: col,
           authorId,
-          authorLabel: window.ExitTikTokAuthorsUI.authorDisplayLabel(authorObj),
-          authorVerified: Boolean(authorObj.verified),
+          authorLabel: authorObj ? window.ExitTikTokAuthorsUI.authorDisplayLabel(authorObj) : "Unknown creator",
+          authorVerified: Boolean(authorObj && authorObj.verified),
           hashtags,
           hashtagLowerSet: new Set(hashtags.map((h) => h.toLowerCase())),
           keywords,
@@ -358,10 +395,10 @@
     const wrap = el("div", "chart-body-wrap chart-scroll-x");
     wrap.appendChild(tip);
 
-    const w = Math.max(460, rows.length * 36 + 56);
-    const h = 210;
+    const w = Math.max(760, rows.length * 42 + 56);
+    const h = 220;
     const padL = 42;
-    const padR = 14;
+    const padR = 16;
     const padT = 18;
     const padB = 46;
     const plotW = w - padL - padR;
@@ -373,16 +410,24 @@
       role: "img",
       "aria-label": opts.title,
     });
-    svg.style.minWidth = `${Math.min(w, 960)}px`;
+    if (rows.length > 18) {
+      svg.style.minWidth = `${Math.min(w, 1200)}px`;
+    }
 
-    // Horizontal gridlines & Y ticks
-    [0, 0.5, 1].forEach((frac) => {
+    // Deduplicated integer Y-axis ticks (fixes duplicate 0/1/1 when maxVal === 1)
+    const tickSet = new Set([0, maxVal]);
+    if (maxVal >= 2) {
+      tickSet.add(Math.round(maxVal / 2));
+    }
+    const ticks = Array.from(tickSet).sort((a, b) => a - b);
+    ticks.forEach((tv) => {
+      const frac = maxVal > 0 ? tv / maxVal : 0;
       const y = padT + plotH - frac * plotH;
       svg.appendChild(svgEl("line", {
         x1: padL, y1: y, x2: w - padR, y2: y, class: "chart-gridline",
       }));
-      const lbl = svgEl("text", { x: padL - 6, y: y + 4, class: "chart-axis-text", "text-anchor": "end" });
-      lbl.textContent = String(Math.round(maxVal * frac));
+      const lbl = svgEl("text", { x: padL - 8, y: y + 4, class: "chart-axis-text", "text-anchor": "end" });
+      lbl.textContent = String(tv);
       svg.appendChild(lbl);
     });
 
@@ -509,21 +554,60 @@
     table.className = "video-table stat-table";
     if (opts.caption) table.appendChild(el("caption", "sr-only", opts.caption));
 
+    const sortKey = opts.sortId || opts.caption || "";
+    const curSort = sortKey ? statsState.tableSortMap[sortKey] : null;
+    let displayRows = (opts.rows || []).slice();
+    if (curSort && opts.columns[curSort.colIdx]) {
+      const col = opts.columns[curSort.colIdx];
+      const mult = curSort.dir === "asc" ? 1 : -1;
+      displayRows.sort((a, b) => {
+        const va = col.sortValue ? col.sortValue(a) : (col.render ? col.render(a) : a[col.key]);
+        const vb = col.sortValue ? col.sortValue(b) : (col.render ? col.render(b) : b[col.key]);
+        if (typeof va === "number" && typeof vb === "number") return (va - vb) * mult;
+        const sa = va instanceof Node ? (va.textContent || "") : String(va ?? "");
+        const sb = vb instanceof Node ? (vb.textContent || "") : String(vb ?? "");
+        const na = Number(sa.replace(/,/g, "").replace(/%$/, ""));
+        const nb = Number(sb.replace(/,/g, "").replace(/%$/, ""));
+        if (col.align === "right" && Number.isFinite(na) && Number.isFinite(nb) && sa.trim() !== "—" && sb.trim() !== "—") {
+          return (na - nb) * mult;
+        }
+        return sa.localeCompare(sb) * mult;
+      });
+    }
+
     const thead = document.createElement("thead");
     const hrow = document.createElement("tr");
-    opts.columns.forEach((col) => {
-      const th = el("th", col.align === "right" ? "col-num" : "", col.label);
+    opts.columns.forEach((col, ci) => {
+      const th = document.createElement("th");
+      if (col.align === "right") th.className = "col-num";
       th.setAttribute("scope", "col");
+      if (sortKey && col.sortable !== false && opts.onSortChange) {
+        const active = curSort && curSort.colIdx === ci;
+        th.setAttribute("aria-sort", active ? (curSort.dir === "asc" ? "ascending" : "descending") : "none");
+        const sbtn = document.createElement("button");
+        sbtn.type = "button";
+        sbtn.className = `sort-th-btn${col.align === "right" ? " is-right" : ""}`;
+        const arrow = active ? (curSort.dir === "asc" ? " ▲" : " ▼") : "";
+        sbtn.textContent = `${col.label}${arrow}`;
+        sbtn.addEventListener("click", () => {
+          const nextDir = active && curSort.dir === "desc" ? "asc" : "desc";
+          statsState.tableSortMap[sortKey] = { colIdx: ci, dir: nextDir };
+          opts.onSortChange();
+        });
+        th.appendChild(sbtn);
+      } else {
+        th.textContent = col.label;
+      }
       hrow.appendChild(th);
     });
     thead.appendChild(hrow);
 
     const tbody = document.createElement("tbody");
     const pageSize = opts.pageSize || TABLE_PAGE_SIZE;
-    const total = opts.rows.length;
+    const total = displayRows.length;
     const page = opts.page || 1;
     const start = (page - 1) * pageSize;
-    const slice = opts.rows.slice(start, start + pageSize);
+    const slice = displayRows.slice(start, start + pageSize);
 
     if (!slice.length) {
       wrap.appendChild(table);
@@ -708,20 +792,26 @@
   }
 
   function renderOverview(body, records, allRecords, manifest, opts, rerender) {
-    const uniqueAuthors = new Set(records.map((r) => r.authorId));
+    const uniqueRecords = getUniqueRecords(records);
+    const uniqueAll = getUniqueRecords(allRecords);
+    const memberships = records.length;
+    const uniqueAuthors = new Set(uniqueRecords.filter((r) => r.authorId).map((r) => r.authorId));
     const uniqueCols = new Set(records.map((r) => r.collection.id));
-    const totalBytes = records.reduce((s, r) => s + r.size, 0);
-    const totalDur = records.reduce((s, r) => s + (r.duration || 0), 0);
-    const totalCmts = records.reduce((s, r) => s + r.comments, 0);
-    const missingDates = records.filter((r) => !r.dateInfo).length;
-    const unknownAuthors = records.filter((r) => r.authorId === "author-unknown").length;
+    const totalBytes = uniqueRecords.reduce((s, r) => s + r.size, 0);
+    const totalDur = uniqueRecords.reduce((s, r) => s + (r.duration || 0), 0);
+    const totalCmts = uniqueRecords.reduce((s, r) => s + r.comments, 0);
+    const missingDates = uniqueRecords.filter((r) => !r.dateInfo).length;
+    const unknownAuthors = uniqueRecords.filter((r) => !r.authorId).length;
 
     const kpis = el("div", "stats-kpi-grid");
+    const vidLabel = memberships > uniqueRecords.length
+      ? `${uniqueRecords.length.toLocaleString()} (${memberships.toLocaleString()} memberships)`
+      : `${uniqueRecords.length.toLocaleString()}${uniqueRecords.length !== uniqueAll.length ? ` / ${uniqueAll.length.toLocaleString()}` : ""}`;
     [
-      ["Videos matched", `${records.length.toLocaleString()}${records.length !== allRecords.length ? ` / ${allRecords.length.toLocaleString()}` : ""}`],
+      ["Unique videos matched", vidLabel],
       ["Collections", uniqueCols.size.toLocaleString()],
       ["Unique authors", uniqueAuthors.size.toLocaleString()],
-      ["Total storage", opts.formatBytes(totalBytes)],
+      ["Total storage (unique)", opts.formatBytes(totalBytes)],
       ["Total watch time", opts.formatDuration(totalDur)],
       ["Archived comments", totalCmts.toLocaleString()],
     ].forEach(([lbl, val]) => {
@@ -731,9 +821,12 @@
     });
     body.appendChild(kpis);
 
-    if (missingDates > 0 || unknownAuthors > 0) {
+    if (missingDates > 0 || unknownAuthors > 0 || memberships > uniqueRecords.length) {
       const note = el("div", "stats-honesty-note");
       const parts = [];
+      if (memberships > uniqueRecords.length) {
+        parts.push(`${memberships - uniqueRecords.length} duplicate video membership(s) across Collections (deduplicated from storage, comment, and unique-video totals)`);
+      }
       if (missingDates > 0) parts.push(`${missingDates} video${missingDates === 1 ? " lacks" : "s lack"} a source publication date`);
       if (unknownAuthors > 0) parts.push(`${unknownAuthors} video${unknownAuthors === 1 ? " lacks" : "s lack"} creator identity metadata`);
       note.textContent = `Data completeness note: ${parts.join("; ")}. Missing values are excluded from charts that require them rather than fabricated.`;
@@ -745,7 +838,7 @@
       const e = colAgg.get(r.collection.id) || { col: r.collection, count: 0, bytes: 0, authors: new Set(), comments: 0 };
       e.count += 1;
       e.bytes += r.size;
-      e.authors.add(r.authorId);
+      if (r.authorId) e.authors.add(r.authorId);
       e.comments += r.comments;
       colAgg.set(r.collection.id, e);
     }
@@ -764,13 +857,14 @@
 
     body.appendChild(renderDataTable({
       caption: "Overview breakdown by collection",
+      onSortChange: rerender,
       columns: [
         { label: "Collection", render: (r) => r.col.name },
-        { label: "Videos", align: "right", render: (r) => r.count.toLocaleString() },
-        { label: "Share", align: "right", render: (r) => formatPct(r.count, records.length) },
-        { label: "Authors", align: "right", render: (r) => r.authors.size.toLocaleString() },
-        { label: "Comments", align: "right", render: (r) => r.comments.toLocaleString() },
-        { label: "Storage", align: "right", render: (r) => opts.formatBytes(r.bytes) },
+        { label: "Videos", align: "right", sortValue: (r) => r.count, render: (r) => r.count.toLocaleString() },
+        { label: "Share", align: "right", sortValue: (r) => r.count, render: (r) => formatPct(r.count, records.length) },
+        { label: "Authors", align: "right", sortValue: (r) => r.authors.size, render: (r) => r.authors.size.toLocaleString() },
+        { label: "Comments", align: "right", sortValue: (r) => r.comments, render: (r) => r.comments.toLocaleString() },
+        { label: "Storage", align: "right", sortValue: (r) => r.bytes, render: (r) => opts.formatBytes(r.bytes) },
       ],
       rows,
       onRowClick: (r) => { statsState.collectionId = r.col.id; statsState.drillPage = 1; rerender(); },
@@ -778,31 +872,38 @@
   }
 
   function renderTimeline(body, records, _all, _manifest, _opts, rerender) {
-    const dated = records.filter((r) => r.dateInfo);
-    const missing = records.length - dated.length;
+    const unique = getUniqueRecords(records);
+    const dated = unique.filter((r) => r.dateInfo);
+    const dateOnlyCount = dated.filter((r) => !r.dateInfo.hasTime).length;
+    const missing = unique.length - dated.length;
+    const tzLabel = statsState.tzMode === "local" ? "Local time" : "UTC";
     const notice = el("div", "stats-honesty-note");
-    notice.textContent = `Showing video publication dates (when creators posted on TikTok), not the dates you saved them into Collections — TikTok does not expose bookmark/save timestamps. ${missing > 0 ? `${missing} video${missing === 1 ? " has" : "s have"} an unknown publication date and are excluded below.` : "All matched videos include a publication date."}`;
+    notice.textContent = `Showing video publication dates (when creators posted on TikTok), not save/bookmark dates — TikTok does not expose bookmark timestamps. ${dateOnlyCount > 0 ? `${dateOnlyCount} video(s) have date-only precision (excluded from hour-of-day). ` : ""}${missing > 0 ? `${missing} video${missing === 1 ? " has" : "s have"} an unknown publication date and are excluded below.` : "All matched videos include a publication date."}`;
     body.appendChild(notice);
 
     const granBar = el("div", "stats-inline-controls");
-    [["year", "Year"], ["month", "Month"], ["week", "Week"], ["day", "Day"], ["hour", "Hour (UTC)"]].forEach(([k, lbl]) => {
+    [["year", "Year"], ["month", "Month"], ["week", "Week"], ["day", "Day"], ["hour", `Hour (${tzLabel})`]].forEach(([k, lbl]) => {
       const b = el("button", `pill-toggle${statsState.timelineGran === k ? " is-active" : ""}`, lbl);
       b.type = "button";
       b.addEventListener("click", () => { statsState.timelineGran = k; statsState.tablePage = 1; rerender(); });
       granBar.appendChild(b);
     });
+    const tzWrap = el("span", "tz-toggle-group");
+    [["utc", "UTC"], ["local", "Local"]].forEach(([mode, lbl]) => {
+      const tb = el("button", `pill-toggle${statsState.tzMode === mode ? " is-active" : ""}`, lbl);
+      tb.type = "button";
+      tb.setAttribute("aria-pressed", statsState.tzMode === mode ? "true" : "false");
+      tb.addEventListener("click", () => { statsState.tzMode = mode; rerender(); });
+      tzWrap.appendChild(tb);
+    });
+    granBar.appendChild(tzWrap);
     body.appendChild(granBar);
 
     const buckets = new Map();
     const withTime = dated.filter((r) => r.dateInfo.hasTime);
     const sourceSet = statsState.timelineGran === "hour" ? withTime : dated;
     for (const r of sourceSet) {
-      let key;
-      if (statsState.timelineGran === "year") key = r.dateInfo.yearKey;
-      else if (statsState.timelineGran === "month") key = r.dateInfo.monthKey;
-      else if (statsState.timelineGran === "week") key = isoWeekKey(r.dateInfo.dt);
-      else if (statsState.timelineGran === "day") key = r.dateInfo.dayKey;
-      else key = `${String(r.dateInfo.dt.getUTCHours()).padStart(2, "0")}:00`;
+      const key = formatDateBucket(r.dateInfo, statsState.timelineGran, statsState.tzMode);
       const cur = buckets.get(key) || { key, count: 0, comments: 0, bytes: 0 };
       cur.count += 1;
       cur.comments += r.comments;
@@ -813,12 +914,12 @@
     const rows = Array.from(buckets.values()).sort((a, b) => a.key.localeCompare(b.key));
     const peak = rows.slice().sort((a, b) => b.count - a.count)[0];
     if (peak) {
-      body.appendChild(el("p", "stat-insight-line", `Peak ${statsState.timelineGran}: ${peak.key} with ${peak.count} video${peak.count === 1 ? "" : "s"} (${formatPct(peak.count, sourceSet.length)} of dated videos).`));
+      body.appendChild(el("p", "stat-insight-line", `Peak ${statsState.timelineGran}: ${peak.key} with ${peak.count} video${peak.count === 1 ? "" : "s"} (${formatPct(peak.count, sourceSet.length)} of ${statsState.timelineGran === "hour" ? "timestamped" : "dated"} videos).`));
     }
 
     body.appendChild(renderVerticalBarChart({
-      title: `Videos by publication ${statsState.timelineGran}`,
-      subtitle: statsState.timelineGran === "hour" ? `Includes ${withTime.length} video(s) with exact UTC timestamp precision.` : "Click a period bar to filter by that date range.",
+      title: `Videos by publication ${statsState.timelineGran} (${tzLabel})`,
+      subtitle: statsState.timelineGran === "hour" ? `Includes ${withTime.length} video(s) with exact timestamp precision (date-only entries excluded).` : "Click a period bar to filter by that date range.",
       rows: rows.map((r) => ({
         label: r.key,
         shortLabel: r.key.length > 7 ? r.key.slice(2) : r.key,
@@ -837,24 +938,27 @@
       })),
     }));
 
-    // Weekday distribution
+    // Weekday distribution (date-only videos remain in UTC so dates never shift day!)
     const wdCounts = new Array(7).fill(0);
     for (const r of dated) {
-      const idx = (r.dateInfo.dt.getUTCDay() + 6) % 7;
-      wdCounts[idx] += 1;
+      const wd = r.dateInfo.hasTime && statsState.tzMode === "local"
+        ? r.dateInfo.dt.getDay()
+        : r.dateInfo.dt.getUTCDay();
+      wdCounts[(wd + 6) % 7] += 1;
     }
     body.appendChild(renderVerticalBarChart({
-      title: "Distribution by weekday (UTC)",
+      title: `Distribution by weekday (${tzLabel}; date-only kept in UTC)`,
       rows: WEEKDAYS.map((d, i) => ({ label: d, value: wdCounts[i], tooltip: `${d}: ${wdCounts[i]} video(s)` })),
     }));
 
     body.appendChild(renderDataTable({
       caption: `Publication timeline table grouped by ${statsState.timelineGran}`,
+      onSortChange: rerender,
       columns: [
         { label: "Period", render: (r) => r.key },
-        { label: "Videos", align: "right", render: (r) => r.count.toLocaleString() },
-        { label: "Share", align: "right", render: (r) => formatPct(r.count, sourceSet.length) },
-        { label: "Comments", align: "right", render: (r) => r.comments.toLocaleString() },
+        { label: "Videos", align: "right", sortValue: (r) => r.count, render: (r) => r.count.toLocaleString() },
+        { label: "Share", align: "right", sortValue: (r) => r.count, render: (r) => formatPct(r.count, sourceSet.length) },
+        { label: "Comments", align: "right", sortValue: (r) => r.comments, render: (r) => r.comments.toLocaleString() },
       ],
       rows: rows.slice().reverse(),
       page: statsState.tablePage,
@@ -863,8 +967,14 @@
   }
 
   function renderAuthorsSection(body, records, _all, manifest, opts, rerender) {
+    const unique = getUniqueRecords(records);
     const agg = new Map();
-    for (const r of records) {
+    let unknownCount = 0;
+    for (const r of unique) {
+      if (!r.authorId) {
+        unknownCount += 1;
+        continue;
+      }
       const e = agg.get(r.authorId) || {
         authorId: r.authorId,
         label: r.authorLabel,
@@ -876,11 +986,17 @@
         bytes: 0,
       };
       e.count += 1;
-      e.cols.add(r.collection.id);
-      e.colCounts.set(r.collection.id, (e.colCounts.get(r.collection.id) || 0) + 1);
       e.comments += r.comments;
       e.bytes += r.size;
       agg.set(r.authorId, e);
+    }
+    // Populate collection counts across all memberships for the heatmap & collections column
+    for (const r of records) {
+      if (!r.authorId) continue;
+      const e = agg.get(r.authorId);
+      if (!e) continue;
+      e.cols.add(r.collection.id);
+      e.colCounts.set(r.collection.id, (e.colCounts.get(r.collection.id) || 0) + 1);
     }
 
     const q = statsState.authorFilter.trim().toLowerCase();
@@ -893,7 +1009,7 @@
     body.appendChild(el(
       "p",
       "stat-insight-line",
-      `${totalAuthors} unique creator${totalAuthors === 1 ? "" : "s"} · Top 5 represent ${formatPct(top5Share, records.length)} of videos · ${multiColCount} appear across 2+ Collections.`
+      `${totalAuthors} unique creator${totalAuthors === 1 ? "" : "s"} · Top 5 represent ${formatPct(top5Share, unique.length)} of unique videos · ${multiColCount} appear across 2+ Collections.${unknownCount > 0 ? ` (${unknownCount} video(s) lack author identity and are excluded from creator rankings.)` : ""}`
     ));
 
     const ctrl = el("div", "stats-inline-controls");
@@ -943,7 +1059,7 @@
           verified: a.verified,
         }),
         value: a.count,
-        valueText: `${a.count} (${formatPct(a.count, records.length)})`,
+        valueText: `${a.count} (${formatPct(a.count, unique.length)})`,
         onClick: () => { statsState.authorId = a.authorId; statsState.drillPage = 1; rerender(); },
       })),
     }));
@@ -981,19 +1097,21 @@
 
     body.appendChild(renderDataTable({
       caption: "All authors ranked by archived video count",
+      onSortChange: rerender,
       columns: [
         {
           label: "Author",
+          sortValue: (r) => r.label,
           render: (r) => window.ExitTikTokAuthorsUI.createAuthorLink(r.authorId, r.label, {
             onOpen: opts.onOpenAuthor,
             verified: r.verified,
           }),
         },
-        { label: "Videos", align: "right", render: (r) => r.count.toLocaleString() },
-        { label: "Share", align: "right", render: (r) => formatPct(r.count, records.length) },
-        { label: "Collections", align: "right", render: (r) => r.cols.size.toLocaleString() },
-        { label: "Comments", align: "right", render: (r) => r.comments.toLocaleString() },
-        { label: "Storage", align: "right", render: (r) => opts.formatBytes(r.bytes) },
+        { label: "Videos", align: "right", sortValue: (r) => r.count, render: (r) => r.count.toLocaleString() },
+        { label: "Share", align: "right", sortValue: (r) => r.count, render: (r) => formatPct(r.count, unique.length) },
+        { label: "Collections", align: "right", sortValue: (r) => r.cols.size, render: (r) => r.cols.size.toLocaleString() },
+        { label: "Comments", align: "right", sortValue: (r) => r.comments, render: (r) => r.comments.toLocaleString() },
+        { label: "Storage", align: "right", sortValue: (r) => r.bytes, render: (r) => opts.formatBytes(r.bytes) },
       ],
       rows,
       page: statsState.tablePage,
@@ -1041,6 +1159,7 @@
   }
 
   function renderThemesSection(body, records, _all, _manifest, _opts, rerender) {
+    const unique = getUniqueRecords(records);
     const note = el(
       "div",
       "stats-honesty-note",
@@ -1049,7 +1168,7 @@
     body.appendChild(note);
 
     const agg = new Map();
-    for (const r of records) {
+    for (const r of unique) {
       for (const t of r.themes) {
         const e = agg.get(t.name) || { name: t.name, count: 0, tokenHits: new Map() };
         e.count += 1;
@@ -1066,17 +1185,18 @@
       rows: rows.map((r) => ({
         label: r.name,
         value: r.count,
-        valueText: `${r.count} (${formatPct(r.count, records.length)})`,
+        valueText: `${r.count} (${formatPct(r.count, unique.length)})`,
         onClick: () => { statsState.theme = r.name; statsState.drillPage = 1; rerender(); },
       })),
     }));
 
     body.appendChild(renderDataTable({
       caption: "Inferred themes and matched tokens",
+      onSortChange: rerender,
       columns: [
         { label: "Theme (inferred)", render: (r) => r.name },
-        { label: "Videos", align: "right", render: (r) => r.count.toLocaleString() },
-        { label: "Share", align: "right", render: (r) => formatPct(r.count, records.length) },
+        { label: "Videos", align: "right", sortValue: (r) => r.count, render: (r) => r.count.toLocaleString() },
+        { label: "Share", align: "right", sortValue: (r) => r.count, render: (r) => formatPct(r.count, unique.length) },
         {
           label: "Top matched tokens",
           render: (r) => Array.from(r.tokenHits.entries()).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, n]) => `${k} (${n})`).join(", ") || "—",
@@ -1088,11 +1208,12 @@
   }
 
   function renderHashtagsSection(body, records, _all, _manifest, _opts, rerender) {
+    const unique = getUniqueRecords(records);
     const tagMap = new Map();
     const pairMap = new Map();
     const kwMap = new Map();
 
-    for (const r of records) {
+    for (const r of unique) {
       const tags = r.hashtags.slice(0, 20);
       for (const h of tags) {
         const k = h.toLowerCase();
@@ -1145,10 +1266,11 @@
     body.appendChild(el("h3", "section-subhead-sm", "Hashtag frequency table"));
     body.appendChild(renderDataTable({
       caption: "Hashtag frequency",
+      onSortChange: rerender,
       columns: [
         { label: "Hashtag", render: (r) => r.display },
-        { label: "Videos", align: "right", render: (r) => r.count.toLocaleString() },
-        { label: "Share", align: "right", render: (r) => formatPct(r.count, records.length) },
+        { label: "Videos", align: "right", sortValue: (r) => r.count, render: (r) => r.count.toLocaleString() },
+        { label: "Share", align: "right", sortValue: (r) => r.count, render: (r) => formatPct(r.count, unique.length) },
       ],
       rows: tags.slice(0, 100),
       pageSize: 15,
@@ -1170,7 +1292,8 @@
     }
   }
 
-  function renderContentSection(body, records, _all, _manifest, opts) {
+  function renderContentSection(body, records, _all, _manifest, opts, rerender) {
+    const unique = getUniqueRecords(records);
     const durMap = new Map();
     const orientMap = new Map();
     const codecMap = new Map();
@@ -1180,7 +1303,7 @@
     let finalWithOrig = 0;
     let savedCount = 0;
 
-    for (const r of records) {
+    for (const r of unique) {
       const db = durationBucket(r.duration);
       const de = durMap.get(db.key) || { key: db.key, order: db.order, count: 0, bytes: 0 };
       de.count += 1;
@@ -1202,11 +1325,13 @@
       cbe.count += 1;
       cmtMap.set(cb.key, cbe);
 
-      const ac = authCmtMap.get(r.authorId) || { authorId: r.authorId, label: r.authorLabel, verified: r.authorVerified, comments: 0, replies: 0, videos: 0 };
-      ac.comments += r.comments;
-      ac.replies += r.replies;
-      ac.videos += 1;
-      authCmtMap.set(r.authorId, ac);
+      if (r.authorId) {
+        const ac = authCmtMap.get(r.authorId) || { authorId: r.authorId, label: r.authorLabel, verified: r.authorVerified, comments: 0, replies: 0, videos: 0 };
+        ac.comments += r.comments;
+        ac.replies += r.replies;
+        ac.videos += 1;
+        authCmtMap.set(r.authorId, ac);
+      }
 
       if (r.origSize && r.origSize > 0) {
         origTotal += r.origSize;
@@ -1217,7 +1342,7 @@
 
     if (savedCount > 0 && origTotal > finalWithOrig) {
       const diff = origTotal - finalWithOrig;
-      body.appendChild(el("div", "stats-honesty-note", `Compression savings: ${opts.formatBytes(diff)} saved (${formatPct(diff, origTotal)}) across ${savedCount} compressed video${savedCount === 1 ? "" : "s"}.`));
+      body.appendChild(el("div", "stats-honesty-note", `Video compression savings (source vs. archived MP4 — distinct from ZIP compression): ${opts.formatBytes(diff)} saved (${formatPct(diff, origTotal)}) across ${savedCount} compressed video${savedCount === 1 ? "" : "s"}.`));
     }
 
     const durRows = Array.from(durMap.values()).sort((a, b) => a.order - b.order);
@@ -1243,7 +1368,7 @@
     grid2.append(
       renderHorizontalBarChart({
         title: "Video orientation",
-        rows: orientRows.map((r) => ({ label: r.key, value: r.count, valueText: `${r.count} (${formatPct(r.count, records.length)})` })),
+        rows: orientRows.map((r) => ({ label: r.key, value: r.count, valueText: `${r.count} (${formatPct(r.count, unique.length)})` })),
       }),
       renderHorizontalBarChart({
         title: "Storage by codec",
@@ -1254,11 +1379,12 @@
 
     body.appendChild(renderDataTable({
       caption: "Codec and storage breakdown",
+      onSortChange: rerender,
       columns: [
         { label: "Codec", render: (r) => r.key },
-        { label: "Videos", align: "right", render: (r) => r.count.toLocaleString() },
-        { label: "Storage", align: "right", render: (r) => opts.formatBytes(r.bytes) },
-        { label: "Avg size", align: "right", render: (r) => opts.formatBytes(r.count ? r.bytes / r.count : 0) },
+        { label: "Videos", align: "right", sortValue: (r) => r.count, render: (r) => r.count.toLocaleString() },
+        { label: "Storage", align: "right", sortValue: (r) => r.bytes, render: (r) => opts.formatBytes(r.bytes) },
+        { label: "Avg size", align: "right", sortValue: (r) => (r.count ? r.bytes / r.count : 0), render: (r) => opts.formatBytes(r.count ? r.bytes / r.count : 0) },
       ],
       rows: codecRows,
     }));

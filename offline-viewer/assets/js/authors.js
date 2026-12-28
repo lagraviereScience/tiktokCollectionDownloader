@@ -43,10 +43,36 @@
     if (typeof raw !== "string" || !raw.trim()) return false;
     try {
       const u = new URL(raw.trim());
-      return u.protocol === "https:" || u.protocol === "http:";
+      if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+      if (u.username || u.password) return false;
+      return true;
     } catch (_) {
       return false;
     }
+  }
+
+  function isSafeTikTokProfileUrl(raw) {
+    if (!isSafeExternalUrl(raw)) return false;
+    try {
+      const u = new URL(raw.trim());
+      const h = u.hostname.toLowerCase();
+      return u.protocol === "https:" && (h === "www.tiktok.com" || h === "tiktok.com" || h === "m.tiktok.com");
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function sanitizeHandle(raw) {
+    if (typeof raw !== "string") return null;
+    const cleaned = raw.trim().replace(/^@/, "");
+    if (!cleaned || cleaned.length > 64 || cleaned.includes("..")) return null;
+    return /^[A-Za-z0-9._]+$/.test(cleaned) ? cleaned : null;
+  }
+
+  function isUnknownAuthorId(authorId) {
+    if (!authorId) return true;
+    const s = String(authorId);
+    return s === "unknown" || s === "author-unknown" || s.startsWith("unknown:");
   }
 
   function formatDateSafe(iso, precision) {
@@ -131,7 +157,7 @@
     const options = opts || {};
     const text = String(label || "Unknown creator").trim() || "Unknown creator";
     const onOpen = options.onOpen;
-    if (!authorId || typeof onOpen !== "function") {
+    if (!authorId || isUnknownAuthorId(authorId) || typeof onOpen !== "function") {
       return el("span", options.className || "author-plain", text);
     }
     const btn = document.createElement("button");
@@ -186,16 +212,19 @@
     const cols = Array.isArray(manifest && manifest.collections) ? manifest.collections : [];
     for (const col of cols) {
       for (const v of col.videos || []) {
-        const key = v.author_id || (v.uploader ? `handle:${String(v.uploader).toLowerCase()}` : "author-unknown");
+        if (isUnknownAuthorId(v.author_id) && !sanitizeHandle(v.uploader)) continue;
+        const cleanHandle = sanitizeHandle(v.uploader);
+        const key = v.author_id || (cleanHandle ? `handle:${cleanHandle.toLowerCase()}` : null);
+        if (!key) continue;
         if (!map.has(key)) {
           map.set(key, {
             id: key,
             tiktok_user_id: null,
-            username: v.uploader || null,
-            display_name: v.uploader ? `@${v.uploader}` : "Unknown creator",
+            username: cleanHandle || null,
+            display_name: cleanHandle ? `@${cleanHandle}` : "Creator",
             profile_path: null,
             profile_script_path: null,
-            profile_url: v.uploader ? `https://www.tiktok.com/@${v.uploader}` : null,
+            profile_url: cleanHandle ? `https://www.tiktok.com/@${encodeURIComponent(cleanHandle)}` : null,
             verified: false,
             status: "legacy",
             has_bio: false,
@@ -247,13 +276,19 @@
 
   function loadAuthorScriptLazy(authorId, scriptRelPath, helpers) {
     return new Promise((resolve, reject) => {
-      if (!helpers.isSafeRelativePath(scriptRelPath)) {
+      const normalized = String(scriptRelPath || "").replace(/^\.\//, "");
+      if (
+        !helpers.isSafeRelativePath(scriptRelPath) ||
+        !normalized.startsWith("authors/") ||
+        !normalized.endsWith(".js")
+      ) {
         reject(new Error("unsafe author path"));
         return;
       }
-      const existing = window.ExitTikTokAuthors && window.ExitTikTokAuthors[authorId];
+      const store = window.ExitTikTokAuthors;
+      const existing = store && Object.prototype.hasOwnProperty.call(store, authorId) ? store[authorId] : null;
       if (existing) {
-        delete window.ExitTikTokAuthors[authorId];
+        delete store[authorId];
         resolve(existing);
         return;
       }
@@ -261,9 +296,10 @@
       script.src = helpers.toSafeRelativeUrl(scriptRelPath);
       script.async = true;
       script.onload = () => {
-        const data = window.ExitTikTokAuthors && window.ExitTikTokAuthors[authorId];
-        if (window.ExitTikTokAuthors && Object.prototype.hasOwnProperty.call(window.ExitTikTokAuthors, authorId)) {
-          delete window.ExitTikTokAuthors[authorId];
+        const st = window.ExitTikTokAuthors;
+        const data = st && Object.prototype.hasOwnProperty.call(st, authorId) ? st[authorId] : null;
+        if (st && Object.prototype.hasOwnProperty.call(st, authorId)) {
+          delete st[authorId];
         }
         script.remove();
         if (data && typeof data === "object") resolve(data);
@@ -599,7 +635,7 @@
     if (data.tiktok_user_id) {
       handleRow.appendChild(el("span", "bio-id-chip tabular", `ID: ${data.tiktok_user_id}`));
     }
-    if (isSafeExternalUrl(data.profile_url)) {
+    if (isSafeTikTokProfileUrl(data.profile_url)) {
       const ext = document.createElement("a");
       ext.href = data.profile_url;
       ext.target = "_blank";
@@ -610,13 +646,20 @@
     }
     if (handleRow.childNodes.length) identity.appendChild(handleRow);
 
-    const snapshotAt = data.archived_at || data.profile_last_checked_at || manifest.generated_at;
-    if (snapshotAt) {
+    if (data.archived_at) {
       identity.appendChild(
         el(
           "p",
           "bio-snapshot-note",
-          `Profile information archived on ${formatDateSafe(snapshotAt, "timestamp")}. Stored offline — changes on TikTok after this date are not reflected.`
+          `Profile information archived on ${formatDateSafe(data.archived_at, "timestamp")}. Stored offline — changes on TikTok after this date are not reflected.`
+        )
+      );
+    } else if (data.profile_last_checked_at) {
+      identity.appendChild(
+        el(
+          "p",
+          "bio-snapshot-note",
+          `Profile page could not be archived (last checked ${formatDateSafe(data.profile_last_checked_at, "timestamp")}). Showing basic metadata captured from archived videos.`
         )
       );
     }
@@ -825,10 +868,12 @@
     getAuthorSummary,
     listAuthors,
     authorDisplayLabel,
+    isUnknownAuthorId,
     renderAuthorsDirectory,
     renderReplicatedBio,
     clearCache,
     formatDateSafe,
     isSafeExternalUrl,
+    isSafeTikTokProfileUrl,
   };
 })();

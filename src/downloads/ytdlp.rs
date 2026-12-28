@@ -58,11 +58,7 @@ pub fn classify_ytdlp_error(stderr: &str) -> DownloadError {
         .to_string();
     let lower = stderr.to_ascii_lowercase();
 
-    let kind = if lower.contains("429") || lower.contains("too many requests") || lower.contains("rate limit") {
-        DownloadErrorKind::RateLimited
-    } else if lower.contains("http error 403") || lower.contains("403 forbidden") {
-        DownloadErrorKind::Forbidden
-    } else if lower.contains("video not available")
+    let kind = if lower.contains("video not available")
         || lower.contains("private video")
         || lower.contains("this video is private")
         || lower.contains("deleted")
@@ -74,6 +70,14 @@ pub fn classify_ytdlp_error(stderr: &str) -> DownloadError {
         || lower.contains("unexpected video host")
     {
         DownloadErrorKind::Permanent
+    } else if lower.contains("http error 429")
+        || lower.contains("status code 429")
+        || lower.contains("too many requests")
+        || lower.contains("rate limit")
+    {
+        DownloadErrorKind::RateLimited
+    } else if lower.contains("http error 403") || lower.contains("403 forbidden") {
+        DownloadErrorKind::Forbidden
     } else if lower.contains("unexpected response from webpage request")
         || lower.contains("unable to extract universal data")
         || lower.contains("timed out")
@@ -82,11 +86,14 @@ pub fn classify_ytdlp_error(stderr: &str) -> DownloadError {
         || lower.contains("connection refused")
         || lower.contains("temporary failure in name resolution")
         || lower.contains("name or service not known")
-        || lower.contains("http error 5")
-        || lower.contains("500")
-        || lower.contains("502")
-        || lower.contains("503")
-        || lower.contains("504")
+        || lower.contains("http error 500")
+        || lower.contains("http error 502")
+        || lower.contains("http error 503")
+        || lower.contains("http error 504")
+        || lower.contains("status code 500")
+        || lower.contains("status code 502")
+        || lower.contains("status code 503")
+        || lower.contains("status code 504")
         || lower.contains("ssl")
         || lower.contains("eof")
         || lower.contains("unable to download webpage")
@@ -164,8 +171,9 @@ pub async fn enumerate_collection_videos(
         }
         let source_url = val
             .get("webpage_url")
-            .or_else(|| val.get("url"))
             .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| val.get("url").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()))
             .unwrap_or("")
             .to_string();
         if validate_video_url(&source_url).is_err() {
@@ -196,10 +204,15 @@ pub async fn enumerate_collection_videos(
             .filter(|s| !s.is_empty());
         let display_name = val
             .get("channel")
-            .or_else(|| val.get("creator"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
+            .or_else(|| {
+                val.get("creator")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
             .map(|s| s.to_string());
         let (published_at, published_at_precision) = parse_publication_date(&val);
         let hashtags = crate::authors::extract_hashtags(
@@ -231,16 +244,21 @@ pub async fn enumerate_collection_videos(
 }
 
 /// Extract publication timestamp faithfully without inventing time-of-day for date-only inputs.
+/// Validates calendar dates strictly and rejects bogus epoch timestamps.
 pub fn parse_publication_date(val: &Value) -> (Option<String>, Option<String>) {
     if let Some(ts) = val.get("timestamp").and_then(|v| v.as_i64()) {
-        if let Some(dt) = chrono::DateTime::from_timestamp(ts, 0) {
-            return (Some(dt.to_rfc3339()), Some("timestamp".to_string()));
+        // Reject implausible timestamps (before ~2014 or after 2100)
+        if (1_400_000_000..=4_102_444_800).contains(&ts) {
+            if let Some(dt) = chrono::DateTime::from_timestamp(ts, 0) {
+                return (Some(dt.to_rfc3339()), Some("timestamp".to_string()));
+            }
         }
     }
     if let Some(d) = val.get("upload_date").and_then(|v| v.as_str()).map(str::trim) {
         if d.len() == 8 && d.chars().all(|c| c.is_ascii_digit()) {
-            let formatted = format!("{}-{}-{}", &d[0..4], &d[4..6], &d[6..8]);
-            return (Some(formatted), Some("date".to_string()));
+            if let Ok(nd) = chrono::NaiveDate::parse_from_str(d, "%Y%m%d") {
+                return (Some(nd.format("%Y-%m-%d").to_string()), Some("date".to_string()));
+            }
         }
     }
     (None, Some("unknown".to_string()))

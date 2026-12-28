@@ -45,11 +45,15 @@ timestamp, and their archived videos. Author snapshots live in
 `authors/<author_id>.json` and `authors/<author_id>.js`.
 
 Your Statistics:
-Open the "Your Statistics" tab to explore Overview KPIs, publication timeline
-charts (Year/Month/Week/Day/Hour), author rankings & Author × Collection
-heatmap, Collection storage comparisons, locally inferred multilingual themes,
-hashtags & co-occurrence pairs, keywords, duration/orientation/codec insights,
-and a filtered drilldown video list. Everything runs 100% offline.
+Open the "Your Statistics" tab to explore Overview KPIs (distinguishing unique
+videos from Collection memberships), publication timeline charts (Year / Month /
+Week / Day / Hour with a UTC/Local display toggle; date-only posts are excluded
+from hour-of-day), author rankings & Author × Collection heatmap, Collection
+storage comparisons, locally inferred multilingual themes, hashtags &
+co-occurrence pairs, keywords, duration/orientation/codec insights, video
+compression savings (distinct from ZIP compression), and a filtered drilldown
+video list. Click any table column header to sort numerically or alphabetically.
+Everything runs 100% offline.
 
 Privacy:
 All files remain strictly local on your machine. This viewer performs zero

@@ -9,25 +9,25 @@ Mandatory stack implemented:
 - Offline viewer: Self-contained HTML/CSS/JS inside every ZIP (zero external network calls)
 - Downloading: `yt-dlp` 2026.12.12 with `curl_cffi` impersonation (`tiktok:collection` extractor)
 - Media processing: `ffmpeg` + `ffprobe` (5.1.9 in container)
-- Deployment: Multi-stage Docker image (`exit-tiktok:0.12.0`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `209`, existing Traefik (`https://tiktok.kouskous.stream`)
+- Deployment: Multi-stage Docker image (`exit-tiktok:0.13.0`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `209`, existing Traefik (`https://tiktok.kouskous.stream`)
 
 ## B. Current project status
-- Overall status: Deployed & live (`exit-tiktok:0.12.0` healthy)
-- Current phase: v0.12.0 Author Profile Archiving, **ReplicatedBio**, and **Your Statistics** offline dashboard deployed and verified live (including real Mozilla Firefox 153.9.0esr `file://` screenshot tests across dark & light themes)
+- Overall status: Deployed & live (`exit-tiktok:0.13.0` healthy)
+- Current phase: v0.13.0 comprehensive security/data-integrity audit, ReplicatedBio hardening, Statistics mathematical validation & unique-vs-membership deduplication, Impeccable hook setup (`impeccable doctor` → `No drift found`), and chart/UI polish deployed and verified live
 - Main frontend: Unchanged from `0.10.0` (WCAG 2.2 AA hardened, `impeccable detect` returns `[]`)
-- Backend: Added modular SSRF-safe `src/authors/` (`mod.rs`, `ssrf.rs`, `links.rs`, `extractor.rs`), `job_authors` table + additive `jobs`/`job_videos` columns, deduplicated author extraction in `worker.rs`, `ArchiveManifest` `schema_version: 3`, `ArchiveIndex` `schemaVersion: 2`, `statistics/summary.{json,js}`; `56/56` release unit tests passing
-- Offline application: Loads `./archive-index.js` (`schemaVersion: 1` & `2`) automatically on boot; adds **Authors** directory, **ReplicatedBio** profile view (single reusable `ExitTikTokAuthorsUI.createAuthorLink()` helper everywhere), and **Your Statistics** (7 sections pairing interactive pure-SVG charts + sortable/filterable/paginated tables + Author × Collection heatmap matrix + shared global filters + drilldown playback); verified zero external CDNs/fonts/libraries and `impeccable detect` → `[]`
-- Docker deployment: Built locally (`exit-tiktok:0.12.0`, `6cca524ae957`, `717MB`), deployed via Portainer (stack `209`), container `9538146ce8c8` `Up (healthy)` with RTX 4060 Ti NVENC active
+- Backend: Hardened `src/authors/{ssrf,mod,extractor,links}.rs`, `src/database.rs`, `src/downloads/{ytdlp,worker}.rs`, and `src/archives/zip_builder.rs`; `61/61` release unit tests passing
+- Offline application: Unique-video vs. Collection-membership deduplication, clickable numeric column sorting (`aria-sort`), UTC/Local display toggle (date-only excluded from hour-of-day), video-vs-ZIP compression savings label, `isSafeTikTokProfileUrl()` + credential-blocking `isSafeExternalUrl()`, `hasOwnProperty` + subdirectory checks, vertical bar chart height cap & deduplicated integer Y-ticks; verified in Firefox `153.9.0esr` (`file://`, dark & light, desktop & 390px mobile)
+- Docker deployment: Built locally (`exit-tiktok:0.13.0`, `ed6a74a34f8c`, `718MB`), deployed via Portainer stack `209` (`f326734957ef`), `impeccable doctor` reports `No drift found. Every artifact matches what this version reads.`
 
 ## C. Repository information
 - Repository location: `/home/mrjay/Desktop/apps/myrepo/tiktokCollectionDownloader`
 - Current branch: `main`
 - Remote: `origin` (`git@github.com:lagraviereScience/tiktokCollectionDownloader.git`)
 - Base commit: `d211a67` (`Initial commit`)
-- Previous commits: `7ede78b` (`0.11.0`), `8e0dd0b` (`0.10.0`), `ac75d42` (`0.9.0`), `ba61b69` (`0.8.0`), `fec8dd9`, `a5e9169` (`0.7.0`), `e72952b` (`0.6.0`), `a045ac5` (`0.5.0`), `c4b96c9` (`0.4.0`), `0a3aaf0` (`0.3.1`), `659a095` (`0.3.0`), `11402b3` (`0.2.1`)
+- Previous commits: `902beb1` (`0.12.0`), `7ede78b` (`0.11.0`), `8e0dd0b` (`0.10.0`), `ac75d42` (`0.9.0`), `ba61b69` (`0.8.0`), `fec8dd9`, `a5e9169` (`0.7.0`), `e72952b` (`0.6.0`), `a045ac5` (`0.5.0`), `c4b96c9` (`0.4.0`), `0a3aaf0` (`0.3.1`), `659a095` (`0.3.0`), `11402b3` (`0.2.1`)
 - Latest pushed commit on `origin/main`: synchronized via permanent `~/.ssh/config` `Host github.com` block
 - Git identity: `JL <noneOfYa@business>` (preserved)
-- Working tree: Clean after committing v0.12.0 changes
+- Working tree: Clean after committing v0.13.0 changes
 
 ## D. Completed work
 - **Backend (`src/`)**:
@@ -68,16 +68,22 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 | Test area | Status | Details |
 |---|---|---|
 | Backend compilation | Passed | `cargo build --release` in Docker builder stage |
-| Backend unit tests | Passed | 56/56 passed via `cargo test --release` in Docker (`exit-tiktok:0.12.0`) |
+| Backend unit tests | Passed | 61/61 passed via `cargo test --release` in Docker (`exit-tiktok:0.13.0`) |
 | Frontend build | Passed | `npm run build` in `node:22-alpine` |
 | Encoding tests | Passed | Unit tests + live FFmpeg portrait test (`normal` & `aggressive`) |
 | Download integration | Partial | Live discovery of 14 Collections verified via API & `yt-dlp --flat-playlist`; full multi-video ZIP download job not yet executed end-to-end |
 | Offline app | Partial | Static audit confirmed zero external URLs; interactive browser `file://` walkthrough not yet run |
 | Security checks | Passed | SSRF blocked (`400`), short password rejected (`400`), 6-char simple password accepted (`201`), HTTP-only cookie verified, `cap_drop: ALL`, non-root user `1000:1000` |
-| Docker build | Passed | `exit-tiktok:0.12.0` (`6cca524ae957`, `717MB`) |
+| Docker build | Passed | `exit-tiktok:0.13.0` (`ed6a74a34f8c`, `718MB`) |
 | Portainer deployment | Passed | Stack `209` (`exit-tiktok`), container `Up (healthy)`, `/api/health` returns `{"database":true,"service":"exit-tiktok","status":"ok"}` |
 
 ## J. Known bugs and blockers
+- **0.13.0 shipped (2026-12-28)**:
+  - **Independent ECC audits (`security-reviewer` + `rust-reviewer`)**: identified and fixed DNS-rebinding TOCTOU, missing IPv4/IPv6 transition blocks, invalid JSON escape `<\!--` in `escape_json_for_js()`, unknown-author collision (`unknown` / `author-unknown` + `unknownAuthorVideos: 0`), missing DB uniqueness indexes, non-atomic blocking author JSON writes, unchecked `.unwrap()`s, incomplete `validate_archive_zip()`, `handle:` vs `id:` author split, metadata/link merge loss, `decode_basic_entities` double-unescape, un-decoded `href`, unvalidated TikTok handle URLs, `classify_ytdlp_error` bare numeric substring matching, and `parse_publication_date` calendar validation.
+  - **SSRF & Archive Hardening**: pinned `SafeDnsResolver` (`reqwest::dns::Resolve`), `.no_proxy()`, IPv6 global-unicast allowlist, full IPv4 reserved blocklist, ports `80`/`443` only, HTTPS→HTTP downgrade block, redirect host allowlist, `Accept-Encoding: identity`, `Content-Type` allowlist, overall deadlines, sanitized user-facing error strings, `\u003c`/`\u003e` valid RFC 8259 JS escaping + round-trip test, `Object.create(null)` wrappers, ZIP `fsync`, duplicate-entry detection, required LocalApp asset checks, and bounded JSON/schema/count validation across manifest, index, stats, authors, and comments.
+  - **Statistics & ReplicatedBio Validation**: verified in Node against ground-truth dataset (unique vs. membership dedup, exact timestamp vs. date-only hour exclusion, video-vs-ZIP compression savings wording, numeric column sorting via `aria-sort`, URL safety helpers, `1,000` videos `46.7ms` cold / `5.6ms` warm, `10,000` videos `309.8ms` cold / `15.4ms` warm). Fixed vertical bar chart scaling (`max-height: 240px`) and duplicate integer Y-ticks (`0/1/1` → `0/1`) caught in real Firefox `153.9.0esr` screenshots across all views (dark/light, desktop/390px mobile, XSS bio payload rendered literally as text).
+  - **Impeccable setup & doctor**: initial `impeccable doctor` flagged `hook-not-installed [.agents/hooks.json]`. Ran `impeccable hooks on` (creating `.impeccable/config.json`, gitignoring `.impeccable/config.local.json` and `.impeccable/hook.cache.json`). Final `impeccable doctor` reports `No drift found. Every artifact matches what this version reads.` and `impeccable detect --json --changed` returns `[]`.
+  - **Remaining limitations**: Linktree may return HTTP 403 without browser TLS impersonation (original URL preserved honestly with `unavailable` status); TikTok does not expose bookmark/save dates; Chrome/Chromium/Edge unavailable on this headless Linux host (verified on Firefox `153.9.0esr`); `Cargo.lock` not committed (existing repo policy); `PRODUCT.md` / `DESIGN.md` not created interactively (`init`/`document` are interactive commands).
 - **0.12.0 shipped (2026-12-28)**:
   - **Author profile archiving (`src/authors/`, `src/downloads/ytdlp.rs`, `src/database.rs`, `src/downloads/worker.rs`)**: modular SSRF-safe extractor (`mod.rs`, `ssrf.rs`, `links.rs`, `extractor.rs`), expands `linktr.ee`/`beacons.ai`/`bio.site`/`*.carrd.co` (capped at 2 aggregator pages/author; preserves original link on 403/network errors), deduplicates per archive via numeric `tiktok_user_id` (`id:<uid>`) or `handle:<lowercase>`, fetches each unique author once per job (`MAX_CONCURRENT_AUTHORS=3`, `AUTHOR_START_INTERVAL_MS=300`), preserves non-empty `bio`/`links_json`, never fails video downloads on profile errors, crash-recovers `fetching` → `pending`.
   - **Centralized archive artifacts (`src/archives/zip_builder.rs`)**: `ArchiveManifest` `schema_version: 3`, `ArchiveIndex` `schemaVersion: 2`, emits `authors/<id>.{json,js}` and `statistics/summary.{json,js}`, validated atomically in `validate_archive_zip()`. All files under `jobs/<job_id>/authors/` are automatically removed by the 24-hour retention policy.

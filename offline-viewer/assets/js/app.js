@@ -31,7 +31,6 @@
     previousFocus: null,
     infoModalPreviousFocus: null,
     replySeq: 0,
-    loadedCommentScripts: new Map(), // video_id -> script element cleanup
     activeView: "welcome",
     authorReturnView: "collections",
     authorLoadSeq: 0,
@@ -290,11 +289,13 @@
       if (!Array.isArray(col.videos)) {
         return { error: `Collection '${col.name || col.id}' is missing its video list.` };
       }
+      const seenColVidIds = new Set();
       const videos = [];
       for (const v of col.videos) {
-        if (!v || typeof v !== "object" || !v.id || seenVidIds.has(v.id)) {
+        if (!v || typeof v !== "object" || !v.id || seenColVidIds.has(v.id)) {
           return { error: "Archive index contains an invalid or duplicate video entry." };
         }
+        seenColVidIds.add(v.id);
         seenVidIds.add(v.id);
         if (!isSafeRelativePath(v.path)) {
           return { error: `Video '${v.id}' has an unsafe or invalid relative path.` };
@@ -703,6 +704,17 @@
         if (mySeq !== state.archiveLoadSeq) return;
         const text = await file.text();
         manifest = JSON.parse(text);
+        if (!manifest || !Array.isArray(manifest.collections)) {
+          throw new Error("invalid manifest");
+        }
+        for (const col of manifest.collections) {
+          for (const v of col.videos || []) {
+            if (v && v.relative_path && !isSafeRelativePath(v.relative_path)) {
+              showError(`Unsafe relative video path in manifest.json: ${v.id || "unknown"}`);
+              return;
+            }
+          }
+        }
       } catch (_) {
         showError("manifest.json could not be parsed. Make sure the archive was extracted completely.");
         return;
@@ -835,9 +847,13 @@
 
   function resolveAuthorIdForVideo(v) {
     if (!v) return null;
-    if (v.author_id) return v.author_id;
-    if (v.uploader) return `handle:${String(v.uploader).toLowerCase()}`;
-    return "author-unknown";
+    if (v.author_id && !(window.ExitTikTokAuthorsUI && window.ExitTikTokAuthorsUI.isUnknownAuthorId(v.author_id))) {
+      return v.author_id;
+    }
+    if (v.uploader && /^[A-Za-z0-9._]{1,64}$/.test(String(v.uploader).trim().replace(/^@/, ""))) {
+      return `handle:${String(v.uploader).trim().replace(/^@/, "").toLowerCase()}`;
+    }
+    return null;
   }
 
   function resolveAuthorLabelForVideo(v) {
@@ -1511,13 +1527,19 @@
 
   function loadCommentScriptLazy(videoId, scriptRelPath) {
     return new Promise((resolve, reject) => {
-      if (!isSafeRelativePath(scriptRelPath)) {
+      const normalized = String(scriptRelPath || "").replace(/^\.\//, "");
+      if (
+        !isSafeRelativePath(scriptRelPath) ||
+        !normalized.startsWith("comments/") ||
+        !normalized.endsWith(".js")
+      ) {
         reject(new Error("unsafe path"));
         return;
       }
-      const existing = window.ExitTikTokComments && window.ExitTikTokComments[videoId];
+      const store = window.ExitTikTokComments;
+      const existing = store && Object.prototype.hasOwnProperty.call(store, videoId) ? store[videoId] : null;
       if (existing) {
-        delete window.ExitTikTokComments[videoId];
+        delete store[videoId];
         resolve(existing);
         return;
       }
@@ -1525,9 +1547,10 @@
       script.src = toSafeRelativeUrl(scriptRelPath);
       script.async = true;
       script.onload = () => {
-        const data = window.ExitTikTokComments && window.ExitTikTokComments[videoId];
-        if (window.ExitTikTokComments && Object.prototype.hasOwnProperty.call(window.ExitTikTokComments, videoId)) {
-          delete window.ExitTikTokComments[videoId];
+        const st = window.ExitTikTokComments;
+        const data = st && Object.prototype.hasOwnProperty.call(st, videoId) ? st[videoId] : null;
+        if (st && Object.prototype.hasOwnProperty.call(st, videoId)) {
+          delete st[videoId];
         }
         script.remove();
         if (data && typeof data === "object") {

@@ -146,6 +146,8 @@ pub struct ArchiveStatsSummary {
     pub generated_at: String,
     pub total_collections: usize,
     pub total_videos: usize,
+    pub unique_videos: usize,
+    pub collection_memberships: usize,
     pub total_authors: usize,
     pub unknown_author_videos: usize,
     pub missing_date_videos: usize,
@@ -239,11 +241,12 @@ pub struct ArchiveIndexVideo {
     pub comments: Option<ArchiveIndexVideoComments>,
 }
 
-/// Escape sequences that could break out of classic `<script>` tags or JS parsers.
+/// Escape characters that could break out of classic `<script>` tags or JS parsers,
+/// while producing 100% valid RFC 8259 JSON (`\u003c`, `\u003e`, `\u2028`, `\u2029`).
 pub fn escape_json_for_js(raw_json: &str) -> String {
     raw_json
-        .replace("</", "<\\/")
-        .replace("<!--", "<\\!--")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029")
 }
@@ -281,22 +284,59 @@ fn parse_resolution_dims(resolution: Option<&str>) -> (Option<u32>, Option<u32>)
 pub fn build_archive_index(
     manifest: &ArchiveManifest,
     packed_comments: &std::collections::HashSet<String>,
+    packed_authors: &std::collections::HashSet<String>,
 ) -> Result<ArchiveIndex, String> {
     let mut seen_col_ids = std::collections::HashSet::new();
-    let mut seen_vid_ids = std::collections::HashSet::new();
+    let mut seen_unique_vid_ids = std::collections::HashSet::new();
+    let mut seen_author_ids = std::collections::HashSet::new();
     let mut collections = Vec::with_capacity(manifest.collections.len());
+
+    let mut authors = Vec::with_capacity(manifest.authors.len());
+    for a in &manifest.authors {
+        if a.id.is_empty() || !seen_author_ids.insert(a.id.as_str()) {
+            return Err(format!("Duplicate or empty author id in manifest: '{}'", a.id));
+        }
+        if !is_safe_archive_path(&a.profile_path) {
+            return Err(format!("Unsafe author profile path: '{}'", a.profile_path));
+        }
+        if !packed_authors.contains(&a.profile_path) {
+            return Err(format!("Author profile file missing from pack list: '{}'", a.profile_path));
+        }
+        authors.push(ArchiveIndexAuthor {
+            id: a.id.clone(),
+            tiktok_user_id: a.tiktok_user_id.clone(),
+            username: a.username.clone(),
+            display_name: a.display_name.clone(),
+            profile_path: to_dot_relative(&a.profile_path),
+            profile_script_path: to_dot_relative(&comment_script_path_for(&a.profile_path)),
+            profile_url: a.profile_url.clone(),
+            verified: a.verified,
+            status: a.status.clone(),
+            has_bio: a.has_bio,
+            link_count: a.link_count,
+            video_count: a.archived_video_count,
+            collection_count: a.collection_count,
+        });
+    }
 
     for col in &manifest.collections {
         if col.id.is_empty() || !seen_col_ids.insert(col.id.as_str()) {
             return Err(format!("Duplicate or empty collection id in manifest: '{}'", col.id));
         }
+        let mut seen_col_vids = std::collections::HashSet::new();
         let mut videos = Vec::with_capacity(col.videos.len());
         for v in &col.videos {
-            if v.id.is_empty() || !seen_vid_ids.insert(v.id.as_str()) {
-                return Err(format!("Duplicate or empty video id in manifest: '{}'", v.id));
+            if v.id.is_empty() || !seen_col_vids.insert(v.id.as_str()) {
+                return Err(format!("Duplicate or empty video id '{}' in collection '{}'", v.id, col.id));
             }
+            seen_unique_vid_ids.insert(v.id.as_str());
             if !is_safe_archive_path(&v.relative_path) {
                 return Err(format!("Unsafe video relative path: '{}'", v.relative_path));
+            }
+            if let Some(ref aid) = v.author_id {
+                if !aid.is_empty() && !seen_author_ids.contains(aid.as_str()) {
+                    return Err(format!("Dangling author_id '{aid}' on video '{}'", v.id));
+                }
             }
             let (width, height) = parse_resolution_dims(v.resolution.as_deref());
             let comments = v.comments.as_ref().map(|c| {
@@ -363,28 +403,6 @@ pub fn build_archive_index(
         format!("@{} — Exit TikTok Archive", manifest.profile_username.trim())
     };
 
-    let mut authors = Vec::with_capacity(manifest.authors.len());
-    for a in &manifest.authors {
-        if !is_safe_archive_path(&a.profile_path) {
-            return Err(format!("Unsafe author profile path: '{}'", a.profile_path));
-        }
-        authors.push(ArchiveIndexAuthor {
-            id: a.id.clone(),
-            tiktok_user_id: a.tiktok_user_id.clone(),
-            username: a.username.clone(),
-            display_name: a.display_name.clone(),
-            profile_path: to_dot_relative(&a.profile_path),
-            profile_script_path: to_dot_relative(&comment_script_path_for(&a.profile_path)),
-            profile_url: a.profile_url.clone(),
-            verified: a.verified,
-            status: a.status.clone(),
-            has_bio: a.has_bio,
-            link_count: a.link_count,
-            video_count: a.archived_video_count,
-            collection_count: a.collection_count,
-        });
-    }
-
     Ok(ArchiveIndex {
         schema_version: 2,
         manifest_schema_version: manifest.schema_version,
@@ -398,7 +416,7 @@ pub fn build_archive_index(
         comments_included: manifest.comments_included,
         authors_included: manifest.authors_included,
         total_collections: collections.len(),
-        total_videos: seen_vid_ids.len(),
+        total_videos: seen_unique_vid_ids.len(),
         total_authors: authors.len(),
         authors_complete: manifest.authors_complete,
         authors_failed: manifest.authors_failed,
@@ -413,6 +431,8 @@ pub fn build_archive_index(
 }
 
 pub fn build_stats_summary(manifest: &ArchiveManifest) -> ArchiveStatsSummary {
+    let mut seen_vids = std::collections::HashSet::new();
+    let mut collection_memberships = 0usize;
     let mut total_size_bytes = 0u64;
     let mut total_duration_secs = 0.0f64;
     let mut unknown_author_videos = 0usize;
@@ -421,13 +441,22 @@ pub fn build_stats_summary(manifest: &ArchiveManifest) -> ArchiveStatsSummary {
 
     for c in &manifest.collections {
         for v in &c.videos {
+            collection_memberships += 1;
+            if !seen_vids.insert(v.id.as_str()) {
+                continue;
+            }
             total_size_bytes += v.file_size_bytes;
             if let Some(d) = v.duration_secs {
                 if d.is_finite() && d > 0.0 {
                     total_duration_secs += d;
                 }
             }
-            if v.author_id.as_deref().map(|s| s.is_empty() || s == "unknown").unwrap_or(true) {
+            let author_missing = v
+                .author_id
+                .as_deref()
+                .map(crate::authors::is_unknown_author_key)
+                .unwrap_or(true);
+            if author_missing {
                 unknown_author_videos += 1;
             }
             if v.published_at.as_deref().map(str::is_empty).unwrap_or(true) {
@@ -448,7 +477,9 @@ pub fn build_stats_summary(manifest: &ArchiveManifest) -> ArchiveStatsSummary {
         schema_version: 1,
         generated_at: manifest.generated_at.clone(),
         total_collections: manifest.total_collections,
-        total_videos: manifest.total_videos,
+        total_videos: seen_vids.len(),
+        unique_videos: seen_vids.len(),
+        collection_memberships,
         total_authors: manifest.total_authors,
         unknown_author_videos,
         missing_date_videos,
@@ -468,7 +499,7 @@ pub fn render_author_js(author_id: &str, raw_json: &str) -> Result<String, Strin
     let safe_id = escape_json_for_js(&id_json);
     let safe_body = escape_json_for_js(raw_json);
     Ok(format!(
-        "(window.ExitTikTokAuthors = window.ExitTikTokAuthors || {{}})[{safe_id}] = {safe_body};\n"
+        "(window.ExitTikTokAuthors = window.ExitTikTokAuthors || Object.create(null))[{safe_id}] = {safe_body};\n"
     ))
 }
 
@@ -487,13 +518,12 @@ pub fn render_archive_index_js(index: &ArchiveIndex) -> Result<String, String> {
 pub fn render_comment_js(video_id: &str, raw_json: &str) -> Result<String, String> {
     let id_json = serde_json::to_string(video_id)
         .map_err(|e| format!("Failed to serialize comment video id: {e}"))?;
-    // Ensure input is valid JSON before embedding into the classic script wrapper.
     let _: serde_json::Value = serde_json::from_str(raw_json)
         .map_err(|e| format!("Comment JSON for '{video_id}' is invalid: {e}"))?;
     let safe_id = escape_json_for_js(&id_json);
     let safe_body = escape_json_for_js(raw_json);
     Ok(format!(
-        "(window.ExitTikTokComments = window.ExitTikTokComments || {{}})[{safe_id}] = {safe_body};\n"
+        "(window.ExitTikTokComments = window.ExitTikTokComments || Object.create(null))[{safe_id}] = {safe_body};\n"
     ))
 }
 
@@ -547,7 +577,9 @@ where
 
     let packed_comment_set: std::collections::HashSet<String> =
         comment_files.iter().map(|c| c.archive_path.clone()).collect();
-    let archive_index = build_archive_index(manifest, &packed_comment_set)?;
+    let packed_author_set: std::collections::HashSet<String> =
+        author_files.iter().map(|a| a.archive_path.clone()).collect();
+    let archive_index = build_archive_index(manifest, &packed_comment_set, &packed_author_set)?;
     let archive_index_js = render_archive_index_js(&archive_index)?;
     let archive_index_bytes = archive_index_js.as_bytes();
     let stats_summary = build_stats_summary(manifest);
@@ -766,6 +798,10 @@ where
         files_packed += 1;
 
         let js_rel_path = comment_script_path_for(&af.archive_path);
+        if !is_safe_archive_path(&js_rel_path) {
+            let _ = std::fs::remove_file(tmp_zip);
+            return Err(format!("Refusing unsafe author script path: {js_rel_path}"));
+        }
         let wrapper_js = render_author_js(&af.author_id, &raw_author_json).map_err(|e| {
             let _ = std::fs::remove_file(tmp_zip);
             e
@@ -816,6 +852,10 @@ where
         let _ = std::fs::remove_file(tmp_zip);
         format!("Failed to flush ZIP: {e}")
     })?;
+    finished.get_ref().sync_all().map_err(|e| {
+        let _ = std::fs::remove_file(tmp_zip);
+        format!("Failed to fsync ZIP: {e}")
+    })?;
     drop(finished);
 
     // 5. Mandatory integrity validation BEFORE publishing archive.zip
@@ -826,8 +866,10 @@ where
     }
 
     // 6. Atomic publish once validated
-    std::fs::rename(tmp_zip, final_zip)
-        .map_err(|e| format!("Failed to move validated ZIP into place: {e}"))?;
+    std::fs::rename(tmp_zip, final_zip).map_err(|e| {
+        let _ = std::fs::remove_file(tmp_zip);
+        format!("Failed to move validated ZIP into place: {e}")
+    })?;
 
     let size = std::fs::metadata(final_zip)
         .map_err(|e| format!("Failed to stat final ZIP: {e}"))?
@@ -839,12 +881,14 @@ where
     Ok(size)
 }
 
-/// Re-open and validate a finalized ZIP archive:
-/// - non-zero size
-/// - readable central directory
-/// - valid JSON manifest present
-/// - offline viewer index.html present
-/// - every packed video and comment file entry present in the ZIP index
+/// Re-open and validate a finalized ZIP archive thoroughly:
+/// - non-zero size & readable central directory
+/// - no duplicate ZIP entry names
+/// - required LocalApp HTML/CSS/JS assets present
+/// - manifest.json, archive-index.js, statistics/summary.{json,js}, every author.{json,js},
+///   and every comment.{json,js} decompress cleanly and contain valid JSON + matching schema
+/// - manifest vs archive-index vs statistics counts agree
+/// - every packed video, comment, and author entry exists in the ZIP index
 pub fn validate_archive_zip(
     zip_path: &Path,
     root: &str,
@@ -852,6 +896,7 @@ pub fn validate_archive_zip(
     comment_files: &[CommentFileToPack],
     author_files: &[AuthorFileToPack],
 ) -> Result<(), String> {
+    const MAX_JSON_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
     let meta = std::fs::metadata(zip_path).map_err(|e| format!("Cannot stat archive: {e}"))?;
     if meta.len() == 0 {
         return Err("Archive file is empty".to_string());
@@ -861,8 +906,24 @@ pub fn validate_archive_zip(
     let mut archive =
         zip::ZipArchive::new(f).map_err(|e| format!("Corrupt ZIP central directory: {e}"))?;
 
-    let entries: std::collections::HashSet<String> =
-        archive.file_names().map(ToString::to_string).collect();
+    let mut entries = std::collections::HashSet::with_capacity(archive.len());
+    for name in archive.file_names() {
+        if !entries.insert(name.to_string()) {
+            return Err(format!("Duplicate ZIP entry detected: {name}"));
+        }
+    }
+
+    let read_entry_capped = |arch: &mut zip::ZipArchive<File>, name: &str| -> Result<String, String> {
+        let entry = arch
+            .by_name(name)
+            .map_err(|e| format!("Cannot read ZIP entry '{name}': {e}"))?;
+        let mut text = String::new();
+        entry
+            .take(MAX_JSON_ENTRY_BYTES)
+            .read_to_string(&mut text)
+            .map_err(|e| format!("Cannot decompress ZIP entry '{name}': {e}"))?;
+        Ok(text)
+    };
 
     let manifest_name = format!("{root}/manifest.json");
     if !entries.contains(&manifest_name) {
@@ -876,35 +937,67 @@ pub fn validate_archive_zip(
     if !entries.contains(&index_name) {
         return Err("Missing offline viewer index.html in archive".to_string());
     }
-
-    // Ensure manifest.json decompresses and parses cleanly
-    {
-        let mut mf = archive
-            .by_name(&manifest_name)
-            .map_err(|e| format!("Cannot read manifest.json entry: {e}"))?;
-        let mut buf = Vec::new();
-        mf.read_to_end(&mut buf)
-            .map_err(|e| format!("Cannot decompress manifest.json: {e}"))?;
-        let _: serde_json::Value = serde_json::from_slice(&buf)
-            .map_err(|e| format!("manifest.json inside ZIP is invalid JSON: {e}"))?;
+    for req_asset in [
+        "assets/css/app.css",
+        "assets/js/app.js",
+        "assets/js/authors.js",
+        "assets/js/stats.js",
+    ] {
+        let full = format!("{root}/{req_asset}");
+        if !entries.contains(&full) {
+            return Err(format!("Missing required offline viewer asset in archive: {full}"));
+        }
     }
 
-    // Ensure archive-index.js decompresses, uses expected global bootstrap, and embeds valid JSON
-    {
-        let mut af = archive
-            .by_name(&archive_index_name)
-            .map_err(|e| format!("Cannot read archive-index.js entry: {e}"))?;
-        let mut text = String::new();
-        af.read_to_string(&mut text)
-            .map_err(|e| format!("Cannot decompress archive-index.js: {e}"))?;
-        let trimmed = text.trim();
-        let json_body = trimmed
-            .strip_prefix("window.ExitTikTokArchive = ")
-            .and_then(|s| s.strip_suffix(';'))
-            .ok_or_else(|| "archive-index.js has unexpected bootstrap format".to_string())?;
-        let _: serde_json::Value = serde_json::from_str(json_body)
-            .map_err(|e| format!("archive-index.js payload is invalid JSON: {e}"))?;
+    let manifest_text = read_entry_capped(&mut archive, &manifest_name)?;
+    let manifest_val: serde_json::Value = serde_json::from_str(&manifest_text)
+        .map_err(|e| format!("manifest.json inside ZIP is invalid JSON: {e}"))?;
+    let m_schema = manifest_val["schema_version"].as_u64().unwrap_or(0);
+    if m_schema != 3 {
+        return Err(format!("Unexpected manifest schema_version: {m_schema}"));
     }
+
+    let idx_text = read_entry_capped(&mut archive, &archive_index_name)?;
+    let json_body = idx_text
+        .trim()
+        .strip_prefix("window.ExitTikTokArchive = ")
+        .and_then(|s| s.strip_suffix(';'))
+        .ok_or_else(|| "archive-index.js has unexpected bootstrap format".to_string())?;
+    let idx_val: serde_json::Value = serde_json::from_str(json_body)
+        .map_err(|e| format!("archive-index.js payload is invalid JSON: {e}"))?;
+    if idx_val["schemaVersion"].as_u64() != Some(2) {
+        return Err("archive-index.js schemaVersion must be 2".to_string());
+    }
+    if idx_val["manifestSchemaVersion"].as_u64() != Some(m_schema) {
+        return Err("archive-index.js manifestSchemaVersion does not match manifest.json".to_string());
+    }
+    if idx_val["totalCollections"] != manifest_val["total_collections"]
+        || idx_val["totalAuthors"] != manifest_val["total_authors"]
+    {
+        return Err("archive-index.js counts do not match manifest.json".to_string());
+    }
+
+    let stats_json_name = format!("{root}/statistics/summary.json");
+    let stats_js_name = format!("{root}/statistics/summary.js");
+    if !entries.contains(&stats_json_name) || !entries.contains(&stats_js_name) {
+        return Err("Missing statistics summary files in archive".to_string());
+    }
+    let stats_text = read_entry_capped(&mut archive, &stats_json_name)?;
+    let stats_val: serde_json::Value = serde_json::from_str(&stats_text)
+        .map_err(|e| format!("statistics/summary.json is invalid JSON: {e}"))?;
+    if stats_val["totalCollections"] != manifest_val["total_collections"]
+        || stats_val["totalAuthors"] != manifest_val["total_authors"]
+    {
+        return Err("statistics/summary.json counts do not match manifest.json".to_string());
+    }
+    let stats_js_text = read_entry_capped(&mut archive, &stats_js_name)?;
+    let stats_js_body = stats_js_text
+        .trim()
+        .strip_prefix("window.ExitTikTokStats = ")
+        .and_then(|s| s.strip_suffix(';'))
+        .ok_or_else(|| "statistics/summary.js has unexpected bootstrap format".to_string())?;
+    let _: serde_json::Value = serde_json::from_str(stats_js_body)
+        .map_err(|e| format!("statistics/summary.js payload is invalid JSON: {e}"))?;
 
     for v in videos {
         let expected = format!("{root}/{}", v.archive_path);
@@ -917,9 +1010,16 @@ pub fn validate_archive_zip(
         if !entries.contains(&expected) {
             return Err(format!("Missing comment entry in archive: {expected}"));
         }
+        let c_text = read_entry_capped(&mut archive, &expected)?;
+        let _: serde_json::Value = serde_json::from_str(&c_text)
+            .map_err(|e| format!("Comment JSON '{expected}' is invalid: {e}"))?;
         let expected_js = format!("{root}/{}", comment_script_path_for(&cf.archive_path));
         if !entries.contains(&expected_js) {
             return Err(format!("Missing comment script entry in archive: {expected_js}"));
+        }
+        let cj_text = read_entry_capped(&mut archive, &expected_js)?;
+        if !cj_text.contains("window.ExitTikTokComments") {
+            return Err(format!("Comment script '{expected_js}' missing bootstrap wrapper"));
         }
     }
     for af in author_files {
@@ -927,15 +1027,20 @@ pub fn validate_archive_zip(
         if !entries.contains(&expected) {
             return Err(format!("Missing author entry in archive: {expected}"));
         }
+        let a_text = read_entry_capped(&mut archive, &expected)?;
+        let a_val: serde_json::Value = serde_json::from_str(&a_text)
+            .map_err(|e| format!("Author JSON '{expected}' is invalid: {e}"))?;
+        if a_val["author_id"].as_str() != Some(af.author_id.as_str()) {
+            return Err(format!("Author JSON '{expected}' author_id mismatch"));
+        }
         let expected_js = format!("{root}/{}", comment_script_path_for(&af.archive_path));
         if !entries.contains(&expected_js) {
             return Err(format!("Missing author script entry in archive: {expected_js}"));
         }
-    }
-    if !entries.contains(&format!("{root}/statistics/summary.json"))
-        || !entries.contains(&format!("{root}/statistics/summary.js"))
-    {
-        return Err("Missing statistics summary files in archive".to_string());
+        let aj_text = read_entry_capped(&mut archive, &expected_js)?;
+        if !aj_text.contains("window.ExitTikTokAuthors") {
+            return Err(format!("Author script '{expected_js}' missing bootstrap wrapper"));
+        }
     }
 
     Ok(())
@@ -1009,12 +1114,14 @@ pub fn is_safe_archive_path(p: &str) -> bool {
         || p.starts_with('/')
         || p.starts_with('\\')
         || p.contains('\\')
-        || p.contains('\0')
         || p.contains(':')
+        || p.chars().any(|c| c.is_control())
     {
         return false;
     }
-    !p.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    !p.split('/').any(|seg| {
+        seg.is_empty() || seg == "." || seg == ".." || seg.ends_with('.') || seg.ends_with(' ')
+    })
 }
 
 #[cfg(test)]
@@ -1036,26 +1143,93 @@ mod tests {
     }
 
     #[test]
-    fn escapes_script_breakout_and_line_separators_in_js() {
-        let dangerous = r#"{"title":"</script><script>alert(1)</script><!--x-->"}"#;
-        let escaped = escape_json_for_js(&format!("{dangerous}\u{2028}\u{2029}"));
+    fn escapes_script_breakout_and_preserves_valid_rfc8259_json() {
+        let dangerous = "{\"title\":\"</script><script>alert(1)</script><!--x-->\u{2028}\u{2029}\"}";
+        let escaped = escape_json_for_js(dangerous);
         assert!(!escaped.contains("</script>"));
         assert!(!escaped.contains("<!--"));
         assert!(!escaped.contains('\u{2028}'));
         assert!(!escaped.contains('\u{2029}'));
+        // CRITICAL regression test: escaped JS payload MUST remain valid RFC 8259 JSON!
+        let roundtrip: serde_json::Value = serde_json::from_str(&escaped)
+            .expect("escape_json_for_js output must remain valid JSON");
+        assert_eq!(
+            roundtrip["title"].as_str(),
+            Some("</script><script>alert(1)</script><!--x-->\u{2028}\u{2029}")
+        );
 
-        let cmt_js = render_comment_js("123", r#"{"text":"hi </script>"}"#).unwrap();
-        assert!(cmt_js.starts_with("(window.ExitTikTokComments = window.ExitTikTokComments || {})[\"123\"] = "));
+        let cmt_js = render_comment_js("123", r#"{"text":"hi </script><!--comment-->"}"#).unwrap();
+        assert!(cmt_js.starts_with("(window.ExitTikTokComments = window.ExitTikTokComments || Object.create(null))[\"123\"] = "));
         assert!(!cmt_js.contains("</script>"));
+        assert!(!cmt_js.contains("<!--"));
         assert!(render_comment_js("123", "not json").is_err());
+
+        // Regression test: build_stats_summary must count author-unknown & None & unknown:<vid>
+        let m = ArchiveManifest {
+            app: "Exit TikTok".into(),
+            schema_version: 3,
+            generated_at: "2026-12-28T00:00:00Z".into(),
+            profile_username: "u".into(),
+            profile_url: "https://www.tiktok.com/@u".into(),
+            encoding_mode: "preserve_source".into(),
+            max_video_size_bytes: None,
+            avoid_h265: false,
+            comments_included: false,
+            authors_included: true,
+            total_collections: 1,
+            total_videos: 2,
+            total_authors: 0,
+            authors_complete: 0,
+            authors_failed: 0,
+            failed_videos: 0,
+            total_text_comments: 0,
+            total_replies: 0,
+            authors: vec![],
+            collections: vec![ManifestCollection {
+                id: "c1".into(),
+                name: "C1".into(),
+                folder_name: "C1".into(),
+                is_favorites: false,
+                position: 1,
+                video_count: 2,
+                videos: vec![
+                    ManifestVideo {
+                        id: "v1".into(), filename: "v1.mp4".into(), relative_path: "collections/C1/v1.mp4".into(),
+                        title: "t".into(), description: None, uploader: None, author_id: None,
+                        published_at: None, published_at_precision: Some("unknown".into()), hashtags: vec![],
+                        position: 1, duration_secs: Some(10.0), resolution: None, file_size_bytes: 100,
+                        original_size_bytes: None, codecs: None, size_limit_enforced: false, audio_transcoded: false,
+                        warnings: vec![], comments: None,
+                    },
+                    ManifestVideo {
+                        id: "v2".into(), filename: "v2.mp4".into(), relative_path: "collections/C1/v2.mp4".into(),
+                        title: "t2".into(), description: None, uploader: None, author_id: Some("author-unknown".into()),
+                        published_at: None, published_at_precision: Some("unknown".into()), hashtags: vec![],
+                        position: 2, duration_secs: Some(10.0), resolution: None, file_size_bytes: 200,
+                        original_size_bytes: None, codecs: None, size_limit_enforced: false, audio_transcoded: false,
+                        warnings: vec![], comments: None,
+                    },
+                ],
+            }],
+        };
+        let s = build_stats_summary(&m);
+        assert_eq!(s.unknown_author_videos, 2);
+        assert_eq!(s.missing_date_videos, 2);
+        assert_eq!(s.unique_videos, 2);
+        assert_eq!(s.collection_memberships, 2);
     }
 
     #[test]
     fn packs_manifest_v2_video_and_comments_json() {
         let dir = std::env::temp_dir().join(format!("exit-tiktok-zip-{}", uuid::Uuid::new_v4()));
         let viewer_dir = dir.join("viewer");
-        std::fs::create_dir_all(&viewer_dir).unwrap();
+        std::fs::create_dir_all(viewer_dir.join("assets/css")).unwrap();
+        std::fs::create_dir_all(viewer_dir.join("assets/js")).unwrap();
         std::fs::write(viewer_dir.join("index.html"), b"<html></html>").unwrap();
+        std::fs::write(viewer_dir.join("assets/css/app.css"), b"body{}").unwrap();
+        std::fs::write(viewer_dir.join("assets/js/app.js"), b"").unwrap();
+        std::fs::write(viewer_dir.join("assets/js/authors.js"), b"").unwrap();
+        std::fs::write(viewer_dir.join("assets/js/stats.js"), b"").unwrap();
 
         let vid_file = dir.join("v1.mp4");
         std::fs::write(&vid_file, b"fake-mp4-data").unwrap();
