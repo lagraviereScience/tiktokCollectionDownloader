@@ -26,7 +26,7 @@ All dependencies (Rust backend, Svelte frontend, `yt-dlp`, `ffmpeg`, `ffprobe`) 
 - **Software:** Docker Engine + Compose plugin (Linux) or Docker Desktop (Windows).
 - **Resources:** 2+ GB RAM recommended (`mem_limit: 4g` default) and sufficient disk space for temporary archives.
 
-> **Note:** If the GHCR package is currently set to private, sign in first with `docker login ghcr.io` using a GitHub token with `read:packages`.
+> **Note:** Both the repository and the GHCR container image are **public** — no GitHub account or `docker login` is required to install Exit TikTok.
 
 ---
 
@@ -56,7 +56,7 @@ mkdir exit-tiktok
 cd exit-tiktok
 
 curl -fsSLO https://github.com/lagraviereScience/tiktokCollectionDownloader/releases/latest/download/compose.yaml
-curl -fsSLO https://github.com/lagraviereScience/tiktokCollectionDownloader/releases/latest/download/.env.example
+curl -fsSL https://github.com/lagraviereScience/tiktokCollectionDownloader/releases/latest/download/env.example -o .env.example
 
 cp .env.example .env
 # Review .env if you want to change the port, public URL, or concurrency settings.
@@ -109,7 +109,7 @@ New-Item -ItemType Directory -Force -Path .\exit-tiktok | Out-Null
 Set-Location .\exit-tiktok
 
 Invoke-WebRequest -Uri "https://github.com/lagraviereScience/tiktokCollectionDownloader/releases/latest/download/compose.yaml" -OutFile compose.yaml
-Invoke-WebRequest -Uri "https://github.com/lagraviereScience/tiktokCollectionDownloader/releases/latest/download/.env.example" -OutFile .env.example
+Invoke-WebRequest -Uri "https://github.com/lagraviereScience/tiktokCollectionDownloader/releases/latest/download/env.example" -OutFile .env.example
 
 Copy-Item .env.example .env
 docker compose pull
@@ -133,7 +133,7 @@ Key settings:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `EXIT_TIKTOK_VERSION` | `0.16.0` | GHCR image version tag to pull |
+| `EXIT_TIKTOK_VERSION` | `0.16.2` | GHCR image version tag to pull |
 | `BIND_HOST` / `HOST_PORT` | `127.0.0.1` / `8080` | Localhost-only binding by default |
 | `COOKIE_SECURE` | `false` (`compose.yaml`) / `true` (HTTPS) | Set `true` behind HTTPS |
 | `PUBLIC_ORIGIN` | `http://localhost:8080` | Exact URL users visit (CSRF protection) |
@@ -179,13 +179,14 @@ docker compose up -d
 - **Browser won't stay logged in over plain HTTP:** Ensure `COOKIE_SECURE=false` and `PUBLIC_ORIGIN` matches the exact URL in your address bar (e.g., `http://localhost:8080`).
 - **Port 8080 already in use:** Change `HOST_PORT` (and `PUBLIC_ORIGIN`) in `.env` and run `docker compose up -d`.
 - **Docker permission denied on Linux:** Run with `sudo` or add your user to the `docker` group.
-- **Image pull denied (`unauthorized`):** The GHCR package may be private—run `docker login ghcr.io` or switch the package visibility to Public in GitHub.
+- **Windows PowerShell installer validation:** Executed end-to-end on GitHub's `windows-latest` runner; live Docker Desktop + WSL2 runtime remains untested on a physical Windows host.
 
 ---
 
 ## Releases & Documentation
 
 - [GitHub Releases](https://github.com/lagraviereScience/tiktokCollectionDownloader/releases)
+- [Report an Issue](https://github.com/lagraviereScience/tiktokCollectionDownloader/issues)
 - [User Guide](docs/USER_GUIDE.md)
 - [CI/CD & Releasing](docs/RELEASING.md)
 - [Architecture](docs/ARCHITECTURE.md)
