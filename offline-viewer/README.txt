@@ -52,13 +52,14 @@ from hour-of-day), author rankings & Author × Collection heatmap, Collection
 storage comparisons, locally inferred multilingual themes, hashtags &
 co-occurrence pairs, keywords, duration/orientation/codec insights, video
 compression savings (distinct from ZIP compression), and **Linktree & External
-Presence** (explicit sample sizes/denominators, 10-status missing-data chart
-where HTTP 403/failures are never counted as zeros, platform prevalence &
-co-occurrence, destination categories, position analysis, duplicate retention,
-longitudinal snapshot diffs, and local CSV/JSON/Data-Dictionary exports with
-pseudonymization enabled by default). Click any table column header to sort
+Presence** (explicit sample sizes/denominators, 11-status missing-data chart
+where HTTP 403/404/failures are never counted as zeros, full Mozilla PSL domain
+extraction, unique-creator platform prevalence & co-occurrence, destination
+categories, primary-link position analysis, duplicate retention, longitudinal
+snapshot diffs, and RFC 4180 CRLF formula-safe CSV/JSON/Data-Dictionary exports
+with pseudonymization enabled by default). Click any table column header to sort
 numerically or alphabetically. Research files live under `research/`.
-Everything runs 100% offline.
+Everything runs 100% offline under a strict Content Security Policy.
 
 Privacy:
 All files remain strictly local on your machine. This viewer performs zero

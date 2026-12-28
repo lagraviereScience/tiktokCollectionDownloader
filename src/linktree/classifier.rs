@@ -1,46 +1,28 @@
 use std::net::IpAddr;
 
 use crate::authors::ssrf::normalize_host;
-use crate::linktree::models::PlatformConfidence;
+use crate::linktree::models::{LinktreeLinkRecord, PlatformConfidence};
+use crate::linktree::CLASSIFIER_VERSION;
 
-/// Embedded subset of Public Suffix List multi-part effective TLDs and common multi-tenant platforms.
-/// Documented transparently: handles major ccTLD second-levels & hosting roots without network I/O.
-const MULTI_PART_PUBLIC_SUFFIXES: &[&str] = &[
-    // ccTLD second-level public suffixes
-    "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk",
-    "com.au", "net.au", "org.au", "edu.au", "gov.au",
-    "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
-    "com.br", "org.br", "net.br", "gov.br",
-    "co.nz", "org.nz", "net.nz",
-    "com.mx", "org.mx",
-    "co.za", "org.za",
-    "com.sg", "org.sg",
-    "com.hk", "org.hk",
-    "com.tw", "org.tw",
-    "com.tr", "org.tr",
-    "com.ar", "org.ar",
-    "co.in", "net.in", "org.in",
-    "co.kr", "or.kr",
-    "com.cn", "org.cn", "net.cn", "gov.cn",
-    "com.es", "org.es",
-    "co.id", "or.id",
-    "com.ph", "org.ph",
-    "co.il", "org.il",
-    "com.ua", "org.ua",
-    "com.pl", "org.pl",
-    "co.th", "or.th",
-    "com.my", "org.my",
-    "com.vn", "org.vn",
-    "com.eg", "org.eg",
-    "com.ng", "org.ng",
-    "com.co", "org.co",
-    "com.pe", "com.cl", "co.cr",
-    "asso.fr", "gouv.fr", "tm.fr", "eu.org",
-    // Multi-tenant hosting platforms treated as effective suffixes for creator separation
-    "carrd.co", "github.io", "gitlab.io", "netlify.app", "vercel.app",
-    "pages.dev", "substack.com", "myshopify.com", "blogspot.com",
-    "wordpress.com", "tumblr.com", "wixsite.com", "webflow.io",
-    "notion.site", "gumroad.com",
+/// Multi-tenant hosting roots treated as effective creator boundaries even when they are
+/// ordinary ICANN domains (e.g., `alice.substack.com` != `bob.substack.com`), while
+/// infrastructure subdomains (`www.substack.com`) collapse to the root.
+const MULTI_TENANT_HOSTING_ROOTS: &[&str] = &[
+    "carrd.co",
+    "github.io",
+    "gitlab.io",
+    "netlify.app",
+    "vercel.app",
+    "pages.dev",
+    "substack.com",
+    "myshopify.com",
+    "blogspot.com",
+    "wordpress.com",
+    "tumblr.com",
+    "wixsite.com",
+    "webflow.io",
+    "notion.site",
+    "gumroad.com",
 ];
 
 #[derive(Debug, Clone)]
@@ -417,28 +399,78 @@ const PLATFORM_RULES: &[PlatformRule] = &[
 ];
 
 /// Extract the registrable domain (eTLD+1) using an embedded multi-part public-suffix table.
-/// Handles IP literals, trailing dots, Punycode/IDNA (already normalized by `url::Url`),
-/// and multi-tenant hosting suffixes like `user.github.io` or `creator.myshopify.com`.
+/// Extract the registrable domain (eTLD+1) using the **full Mozilla Public Suffix List**
+/// compiled into native Rust via the `psl` crate (zero runtime network access), plus
+/// multi-tenant creator-space preservation (`alice.substack.com`, `brand.myshopify.com`,
+/// while collapsing infrastructure `www.`/`m.` prefixes to the root domain).
 pub fn extract_registrable_domain(raw_host: &str) -> String {
     let host = normalize_host(raw_host);
     if host.is_empty() || host.parse::<IpAddr>().is_ok() {
         return host;
     }
-    let labels: Vec<&str> = host.split('.').filter(|s| !s.is_empty()).collect();
-    if labels.len() <= 2 {
-        return labels.join(".");
-    }
-    let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
-    if MULTI_PART_PUBLIC_SUFFIXES.contains(&last_two.as_str()) {
-        if labels.len() >= 3 {
-            return format!(
-                "{}.{}",
-                labels[labels.len() - 3],
-                last_two
-            );
+
+    // Check explicit multi-tenant creator hosting roots first (collapsing www./m./app. to root).
+    for root in MULTI_TENANT_HOSTING_ROOTS {
+        if host == *root {
+            return (*root).to_string();
+        }
+        let suffix = format!(".{root}");
+        if let Some(sub) = host.strip_suffix(&suffix) {
+            let tenant = sub.split('.').next_back().unwrap_or("");
+            if tenant.is_empty() || matches!(tenant, "www" | "m" | "app" | "help" | "support" | "docs") {
+                return (*root).to_string();
+            }
+            return format!("{tenant}.{root}");
         }
     }
-    last_two
+
+    if let Some(dom) = psl::domain(host.as_bytes()) {
+        if let Ok(s) = std::str::from_utf8(dom.as_bytes()) {
+            return s.to_string();
+        }
+    }
+    host
+}
+
+/// True when a registrable domain could identify an individual creator on a custom or
+/// multi-tenant subdomain (used to generalize domains in pseudonymized research exports).
+pub fn is_multi_tenant_or_custom_domain(registrable_domain: &str, platform: &str) -> bool {
+    if platform == "unknown" || platform == "online_shop" || platform == "newsletter" {
+        return true;
+    }
+    let bare = normalize_host(registrable_domain);
+    MULTI_TENANT_HOSTING_ROOTS
+        .iter()
+        .any(|root| bare.ends_with(&format!(".{root}")))
+}
+
+/// Generalize potentially identifying creator domains in pseudonymized CSV/JSON exports.
+pub fn generalize_domain_for_pseudonymization(registrable_domain: &str, platform: &str) -> String {
+    if platform != "unknown" && !is_multi_tenant_or_custom_domain(registrable_domain, platform) {
+        return registrable_domain.to_string();
+    }
+    for root in MULTI_TENANT_HOSTING_ROOTS {
+        if registrable_domain.ends_with(&format!(".{root}")) {
+            return format!("[tenant].{root}");
+        }
+    }
+    "[custom_domain]".to_string()
+}
+
+/// Re-run the current platform classification registry & PSL domain extractor over an
+/// already-archived link record WITHOUT re-fetching the original Linktree page.
+pub fn reclassify_link_record(rec: &mut LinktreeLinkRecord) {
+    rec.registrable_domain = extract_registrable_domain(&rec.original_hostname);
+    let cls = classify_destination(
+        &rec.original_hostname,
+        rec.icon_or_type.as_deref().or(rec.link_type.as_deref()),
+        rec.title.as_deref(),
+    );
+    rec.platform = cls.platform;
+    rec.platform_confidence = cls.confidence;
+    rec.category = cls.category;
+    rec.category_basis = cls.basis;
+    rec.classifier_version = CLASSIFIER_VERSION.to_string();
 }
 
 /// Classify a destination URL transparently, keeping source-declared `icon_or_type`,
@@ -511,7 +543,9 @@ pub fn classify_destination(
             basis: "subdomain_prefix:shop/store/merch".to_string(),
         };
     }
-    if lower_title.contains("newsletter") || host.starts_with("newsletter.") {
+    if host.starts_with("newsletter.")
+        || (lower_title.contains("newsletter") && !lower_title.contains("unsubscribe"))
+    {
         return PlatformClassification {
             platform: "newsletter".to_string(),
             category: "publishing".to_string(),
@@ -534,14 +568,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extracts_registrable_domains_with_multipart_psl_and_multitenant_hosts() {
+    fn extracts_registrable_domains_with_full_psl_and_multitenant_hosts() {
         assert_eq!(extract_registrable_domain("www.instagram.com"), "instagram.com");
         assert_eq!(extract_registrable_domain("shop.brand.co.uk."), "brand.co.uk");
+        assert_eq!(extract_registrable_domain("a.b.c.tokyo.jp"), "c.tokyo.jp");
+        assert_eq!(extract_registrable_domain("sub.example.com.br"), "example.com.br");
         assert_eq!(extract_registrable_domain("sub.alice.github.io"), "alice.github.io");
         assert_eq!(extract_registrable_domain("mystore.myshopify.com"), "mystore.myshopify.com");
+        assert_eq!(extract_registrable_domain("www.substack.com"), "substack.com");
+        assert_eq!(extract_registrable_domain("alice.substack.com"), "alice.substack.com");
         assert_eq!(extract_registrable_domain("news.creator.com.au"), "creator.com.au");
         assert_eq!(extract_registrable_domain("alice.carrd.co"), "alice.carrd.co");
+        assert_eq!(extract_registrable_domain("xn--bcher-kva.example"), "xn--bcher-kva.example");
         assert_eq!(extract_registrable_domain("93.184.216.34"), "93.184.216.34");
+        assert_eq!(generalize_domain_for_pseudonymization("alice.myshopify.com", "shopify"), "[tenant].myshopify.com");
+        assert_eq!(generalize_domain_for_pseudonymization("instagram.com", "instagram"), "instagram.com");
+        assert_eq!(generalize_domain_for_pseudonymization("alice-blog.org", "unknown"), "[custom_domain]");
     }
 
     #[test]

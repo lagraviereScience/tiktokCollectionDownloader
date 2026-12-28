@@ -24,7 +24,8 @@ use crate::linktree::exports::{
     render_profiles_csv, AuthorExportRow,
 };
 use crate::linktree::{
-    compute_snapshot_diff, LinktreeFetcher, LinktreeMetricsSnapshot, LinktreeProfileSnapshot,
+    canonicalize_linktree_key, compute_snapshot_diff, models::pseudonymize_diff,
+    pseudonymize_snapshot, LinktreeFetcher, LinktreeProfileSnapshot, CLASSIFIER_VERSION,
     PARSER_VERSION, RESEARCH_SCHEMA_VERSION,
 };
 use crate::comments::{
@@ -340,10 +341,6 @@ impl WorkerHandle {
         self.events_tx.subscribe()
     }
 
-    pub fn linktree_metrics(&self) -> LinktreeMetricsSnapshot {
-        self.linktree_fetcher.metrics()
-    }
-
     pub fn wake(&self) {
         self.notify.notify_waiters();
     }
@@ -478,9 +475,14 @@ impl WorkerHandle {
         .execute(&self.pool)
         .await;
 
-        // Authors interrupted mid-fetch revert to pending so profiles resume cleanly
+        // Authors interrupted mid-fetch (or mid-Linktree-fetch) revert to pending so profiles resume cleanly
         let _ = sqlx::query(
             "UPDATE job_authors SET status = 'pending' WHERE status = 'fetching'",
+        )
+        .execute(&self.pool)
+        .await;
+        let _ = sqlx::query(
+            "UPDATE job_authors SET linktree_status = 'pending' WHERE linktree_status = 'fetching'",
         )
         .execute(&self.pool)
         .await;
@@ -887,10 +889,10 @@ impl WorkerHandle {
             .await;
         }
 
-        // Resume any pending author profile extractions left by crash recovery.
+        // Resume any pending author profile or Linktree extractions left by crash recovery / upgrades.
         let pending_authors: Vec<(String, Option<String>, Option<String>, Option<String>)> =
             sqlx::query_as(
-                "SELECT author_key, tiktok_user_id, username, display_name FROM job_authors WHERE job_id = ? AND status IN ('pending', 'fetching')",
+                "SELECT author_key, tiktok_user_id, username, display_name FROM job_authors WHERE job_id = ? AND (status IN ('pending', 'fetching') OR linktree_status != 'done')",
             )
             .bind(job_id)
             .fetch_all(&self.pool)
@@ -1550,8 +1552,22 @@ impl WorkerHandle {
             }
         }
 
-        // Load historical & current Linktree snapshots for all attributed authors in this job
-        let job_author_keys: Vec<String> = author_id_map.keys().cloned().collect();
+        // Build inverse alias map so `handle:<name>` -> `id:<uid>` reconciliation NEVER orphans
+        // same-job or historical Linktree snapshots.
+        let mut alias_to_effective: HashMap<String, String> = HashMap::new();
+        let mut lookup_keys_set: HashSet<String> = HashSet::new();
+        for akey in author_id_map.keys() {
+            alias_to_effective.insert(akey.clone(), akey.clone());
+            lookup_keys_set.insert(akey.clone());
+        }
+        for (handle_lower, uid_key) in &id_by_handle {
+            if author_id_map.contains_key(uid_key) {
+                let handle_key = format!("handle:{handle_lower}");
+                alias_to_effective.insert(handle_key.clone(), uid_key.clone());
+                lookup_keys_set.insert(handle_key);
+            }
+        }
+        let job_author_keys: Vec<String> = lookup_keys_set.into_iter().collect();
         let mut all_lt_snapshots = crate::api::linktree::load_snapshots_for_authors(
             &self.pool,
             &user_id,
@@ -1562,42 +1578,63 @@ impl WorkerHandle {
             tracing::warn!(job_id = %job_id, error = %e, "failed loading linktree snapshots for packaging");
             Vec::new()
         });
-        // Remap internal `author_key` to assigned pseudonymized archive ID (`author-001`, ...)
+        // Remap internal `author_key` (including reconciled `handle:` aliases) to assigned archive ID (`author-001`, ...)
         for snap in &mut all_lt_snapshots {
-            if let Some(assigned) = author_id_map.get(&snap.author_key) {
-                snap.author_id = assigned.clone();
-                for l in &mut snap.links {
-                    l.author_id = assigned.clone();
+            if let Some(eff_key) = alias_to_effective.get(&snap.author_key) {
+                if let Some(assigned) = author_id_map.get(eff_key) {
+                    snap.author_id = assigned.clone();
+                    for l in &mut snap.links {
+                        l.author_id = assigned.clone();
+                    }
                 }
             }
         }
-        let mut lt_by_author_all: BTreeMap<String, Vec<LinktreeProfileSnapshot>> = BTreeMap::new();
-        let mut lt_latest_by_author_url: BTreeMap<(String, String), LinktreeProfileSnapshot> = BTreeMap::new();
+
+        // Group snapshots by `(author_id, canonical_url)` keeping newest first.
+        // Separate `latest_successful` from `latest_attempt` so a failed retry (403/timeout)
+        // NEVER erases prior valid links or fabricates destructive "all links removed" diffs!
+        let mut lt_by_author_url: BTreeMap<(String, String), Vec<LinktreeProfileSnapshot>> = BTreeMap::new();
         for snap in all_lt_snapshots {
-            let key = (snap.author_id.clone(), snap.original_url.to_ascii_lowercase());
-            lt_latest_by_author_url.entry(key).or_insert_with(|| snap.clone());
-            lt_by_author_all
-                .entry(snap.author_id.clone())
+            let canon = url::Url::parse(&snap.original_url)
+                .map(|u| canonicalize_linktree_key(&u))
+                .unwrap_or_else(|_| snap.original_url.to_ascii_lowercase());
+            lt_by_author_url
+                .entry((snap.author_id.clone(), canon))
                 .or_default()
                 .push(snap);
         }
-        let latest_lt_snapshots: Vec<LinktreeProfileSnapshot> =
-            lt_latest_by_author_url.into_values().collect();
+
+        let mut latest_lt_snapshots: Vec<LinktreeProfileSnapshot> = Vec::new();
+        let mut latest_lt_ids: HashSet<String> = HashSet::new();
         let mut lt_diffs = Vec::new();
         let mut lt_history_flat: Vec<LinktreeProfileSnapshot> = Vec::new();
-        for snaps in lt_by_author_all.values() {
-            // Group by original_url for longitudinal diffs (rows arrive newest first)
-            let mut by_url: BTreeMap<String, Vec<&LinktreeProfileSnapshot>> = BTreeMap::new();
-            for s in snaps {
-                by_url.entry(s.original_url.to_ascii_lowercase()).or_default().push(s);
-                lt_history_flat.push(s.clone());
+
+        for mut grp in lt_by_author_url.into_values() {
+            grp.sort_by(|a, b| b.extracted_at.cmp(&a.extracted_at).then_with(|| b.id.cmp(&a.id)));
+            let newest_ok_idx = grp.iter().position(|s| s.status.is_successfully_analyzed());
+            if let Some(ok_idx) = newest_ok_idx {
+                let chosen = grp[ok_idx].clone();
+                latest_lt_ids.insert(chosen.id.clone());
+                latest_lt_snapshots.push(chosen);
+            } else if let Some(first) = grp.first() {
+                latest_lt_ids.insert(first.id.clone());
+                latest_lt_snapshots.push(first.clone());
             }
-            for grp in by_url.values() {
-                if grp.len() >= 2 {
-                    lt_diffs.push(compute_snapshot_diff(grp[1], grp[0]));
-                }
+
+            // Compute longitudinal diffs STRICTLY between the two newest SUCCESSFUL observations
+            let successful: Vec<&LinktreeProfileSnapshot> = grp
+                .iter()
+                .filter(|s| s.status.is_successfully_analyzed())
+                .collect();
+            if successful.len() >= 2 {
+                lt_diffs.push(compute_snapshot_diff(successful[1], successful[0]));
+            }
+            for s in grp {
+                lt_history_flat.push(s);
             }
         }
+        latest_lt_snapshots.sort_by(|a, b| a.author_id.cmp(&b.author_id).then_with(|| a.id.cmp(&b.id)));
+        lt_history_flat.sort_by(|a, b| a.author_id.cmp(&b.author_id).then_with(|| b.extracted_at.cmp(&a.extracted_at)).then_with(|| b.id.cmp(&a.id)));
 
         // Write centralized ReplicatedBio author JSON files atomically (.part + sync_all + rename)
         let mut manifest_authors = Vec::new();
@@ -1752,7 +1789,10 @@ impl WorkerHandle {
         .execute(&self.pool)
         .await;
 
-        // Build research-ready CSVs, data dictionary, and Linktree JSON dataset (pseudonymized by default)
+        // Deterministic ordering by archive `author_id` (no hidden handle order leak!)
+        author_export_rows.sort_by(|a, b| a.author_id.cmp(&b.author_id));
+
+        // Build research-ready CSVs, data dictionary, and genuinely pseudonymized Linktree dataset on blocking pool
         let lt_profiles_total = latest_lt_snapshots.len();
         let lt_links_total: usize = latest_lt_snapshots
             .iter()
@@ -1760,34 +1800,60 @@ impl WorkerHandle {
             .map(|s| s.links.len())
             .sum();
         let authors_with_lt = author_export_rows.iter().filter(|a| a.has_linktree).count();
-        let data_dict = build_data_dictionary();
-        let lt_dataset = serde_json::json!({
-            "schema_version": RESEARCH_SCHEMA_VERSION,
-            "parser_version": PARSER_VERSION,
-            "generated_at": packed_now,
-            "pseudonymized_default": true,
-            "total_all_authors": total_authors,
-            "authors_with_linktree": authors_with_lt,
-            "profiles": latest_lt_snapshots,
-            "snapshots": lt_history_flat,
-            "diffs": lt_diffs,
-            "data_dictionary": data_dict,
+        let unique_vid_count: usize = manifest_cols
+            .iter()
+            .flat_map(|c| c.videos.iter().map(|v| v.id.as_str()))
+            .collect::<HashSet<_>>()
+            .len();
+        let collection_memberships = videos_to_pack.len();
+        let packed_now_c = packed_now.clone();
+
+        let research_items: Vec<(&'static str, Vec<u8>)> = tokio::task::spawn_blocking(move || {
+            let data_dict = build_data_dictionary();
+            let pseudo_profiles: Vec<serde_json::Value> =
+                latest_lt_snapshots.iter().map(pseudonymize_snapshot).collect();
+            let pseudo_history: Vec<serde_json::Value> =
+                lt_history_flat.iter().map(pseudonymize_snapshot).collect();
+            let pseudo_diffs: Vec<serde_json::Value> =
+                lt_diffs.iter().map(pseudonymize_diff).collect();
+            let lt_dataset = serde_json::json!({
+                "schema_version": RESEARCH_SCHEMA_VERSION,
+                "parser_version": PARSER_VERSION,
+                "classifier_version": CLASSIFIER_VERSION,
+                "generated_at": packed_now_c,
+                "pseudonymized_default": true,
+                "total_all_authors": total_authors,
+                "authors_with_linktree": authors_with_lt,
+                "profiles": pseudo_profiles,
+                "snapshots": pseudo_history,
+                "diffs": pseudo_diffs,
+                "data_dictionary": data_dict,
+            });
+            vec![
+                ("authors.csv", render_authors_csv(&author_export_rows, true).into_bytes()),
+                ("linktree_profiles.csv", render_profiles_csv(&lt_history_flat, &latest_lt_ids, true).into_bytes()),
+                ("linktree_links.csv", render_links_csv(&latest_lt_snapshots, true).into_bytes()),
+                ("platform_summary.csv", render_platform_summary_csv(&latest_lt_snapshots).into_bytes()),
+                (
+                    "data_dictionary.json",
+                    serde_json::to_vec_pretty(&data_dict).unwrap_or_else(|_| b"{}".to_vec()),
+                ),
+                (
+                    "linktree_dataset.json",
+                    serde_json::to_vec_pretty(&lt_dataset).unwrap_or_else(|_| b"{}".to_vec()),
+                ),
+            ]
+        })
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!(job_id = %job_id, error = %e, "research export task panicked");
+            Vec::new()
         });
+        if research_items.is_empty() {
+            self.fail_job(job_id, "Failed to generate research exports.").await;
+            return;
+        }
         let research_dir = authors_dir.join("research");
-        let research_items: Vec<(&str, Vec<u8>)> = vec![
-            ("authors.csv", render_authors_csv(&author_export_rows, true).into_bytes()),
-            ("linktree_profiles.csv", render_profiles_csv(&latest_lt_snapshots, true).into_bytes()),
-            ("linktree_links.csv", render_links_csv(&latest_lt_snapshots, true).into_bytes()),
-            ("platform_summary.csv", render_platform_summary_csv(&latest_lt_snapshots).into_bytes()),
-            (
-                "data_dictionary.json",
-                serde_json::to_vec_pretty(&data_dict).unwrap_or_else(|_| b"{}".to_vec()),
-            ),
-            (
-                "linktree_dataset.json",
-                serde_json::to_vec_pretty(&lt_dataset).unwrap_or_else(|_| b"{}".to_vec()),
-            ),
-        ];
         let mut research_to_pack = Vec::with_capacity(research_items.len());
         for (fname, bytes) in research_items {
             let disk = research_dir.join(fname);
@@ -1815,7 +1881,8 @@ impl WorkerHandle {
             authors_included: true,
             linktree_included: true,
             total_collections: manifest_cols.len(),
-            total_videos: videos_to_pack.len(),
+            total_videos: unique_vid_count,
+            collection_memberships,
             total_authors,
             authors_complete,
             authors_failed,
@@ -2222,32 +2289,73 @@ impl WorkerHandle {
         .execute(&self.pool)
         .await;
 
-        // Fetch structured Linktree snapshots concurrently for any public Linktree URL discovered on this author.
+        // Fetch structured Linktree snapshots concurrently (single fetch per canonical URL,
+        // tracked via `job_authors.linktree_status` for reliable crash recovery).
+        const MAX_LINKTREE_URLS_PER_AUTHOR: usize = 5;
+        let _ = sqlx::query(
+            "UPDATE job_authors SET linktree_status = 'fetching' WHERE job_id = ? AND author_key = ?",
+        )
+        .bind(job_id)
+        .bind(author_key)
+        .execute(&self.pool)
+        .await;
+
         let mut seen_lt_urls: HashSet<String> = HashSet::new();
+        let mut skipped_lt_cap = 0usize;
         for lnk in &merged_links {
-            if seen_lt_urls.len() >= 2 {
-                break;
+            if detect_link_aggregator(&lnk.url) != Some(LinkAggregator::Linktree) {
+                continue;
             }
-            if detect_link_aggregator(&lnk.url) == Some(LinkAggregator::Linktree) {
-                let norm_key = lnk.url.trim().to_ascii_lowercase();
-                if seen_lt_urls.insert(norm_key) {
-                    let lt_snap = tokio::select! {
-                        s = self.linktree_fetcher.fetch_profile(author_key, author_key, &lnk.url, true) => s,
-                        _ = cancel.cancelled() => return,
-                    };
-                    if let Err(e) = crate::api::linktree::persist_linktree_snapshot(
-                        &self.pool,
-                        Some(user_id),
-                        Some(job_id),
-                        &lt_snap,
+            let norm_key = url::Url::parse(&lnk.url)
+                .map(|u| canonicalize_linktree_key(&u))
+                .unwrap_or_else(|_| lnk.url.trim().to_ascii_lowercase());
+            if !seen_lt_urls.insert(norm_key) {
+                continue;
+            }
+            if seen_lt_urls.len() > MAX_LINKTREE_URLS_PER_AUTHOR {
+                skipped_lt_cap += 1;
+                continue;
+            }
+            let lt_snap = tokio::select! {
+                s = self.linktree_fetcher.fetch_profile(user_id, author_key, author_key, &lnk.url, true) => s,
+                _ = cancel.cancelled() => {
+                    let _ = sqlx::query(
+                        "UPDATE job_authors SET linktree_status = 'pending' WHERE job_id = ? AND author_key = ?",
                     )
-                    .await
-                    {
-                        tracing::warn!(job_id = %job_id, author_key = %author_key, error = %e, "failed persisting linktree snapshot");
-                    }
+                    .bind(job_id)
+                    .bind(author_key)
+                    .execute(&self.pool)
+                    .await;
+                    return;
                 }
+            };
+            if let Err(e) = crate::api::linktree::persist_linktree_snapshot(
+                &self.pool,
+                Some(user_id),
+                Some(job_id),
+                &lt_snap,
+            )
+            .await
+            {
+                tracing::warn!(job_id = %job_id, author_key = %author_key, error = %e, "failed persisting linktree snapshot");
             }
         }
+        if skipped_lt_cap > 0 {
+            tracing::warn!(
+                job_id = %job_id,
+                author_key = %author_key,
+                skipped = skipped_lt_cap,
+                cap = MAX_LINKTREE_URLS_PER_AUTHOR,
+                "author exceeded per-author Linktree URL cap"
+            );
+        }
+        let _ = sqlx::query(
+            "UPDATE job_authors SET linktree_status = 'done' WHERE job_id = ? AND author_key = ?",
+        )
+        .bind(job_id)
+        .bind(author_key)
+        .execute(&self.pool)
+        .await;
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -185,32 +185,52 @@ pub async fn require_user(pool: &SqlitePool, jar: &CookieJar) -> Result<AuthUser
     }
 }
 
-/// Basic CSRF origin check for state-changing requests.
-/// If Origin header is present and public_origin is configured, it must match.
+/// Hardened CSRF origin check for state-changing requests.
+/// Rejects malformed/non-UTF-8 `Origin` and `Origin: null`; requires scheme+host+port match
+/// against `public_origin` (when configured) or matching host against `Host`.
 pub fn verify_origin(headers: &HeaderMap, public_origin: Option<&str>) -> Result<(), AppError> {
-    let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) else {
+    let Some(origin_val) = headers.get("origin") else {
+        // Absent Origin occurs on same-origin non-fetch navigations / curl; SameSite=Lax protects cookies.
         return Ok(());
     };
+    let origin = origin_val.to_str().map_err(|_| AppError::Forbidden)?.trim();
+    if origin.is_empty() || origin.eq_ignore_ascii_case("null") {
+        return Err(AppError::Forbidden);
+    }
     let origin_norm = origin.trim_end_matches('/');
+    let Ok(parsed_origin) = url::Url::parse(origin_norm) else {
+        return Err(AppError::Forbidden);
+    };
+    let origin_scheme = parsed_origin.scheme();
+    if !matches!(origin_scheme, "https" | "http") {
+        return Err(AppError::Forbidden);
+    }
     if let Some(expected) = public_origin {
-        if origin_norm.eq_ignore_ascii_case(expected.trim_end_matches('/')) {
+        let Ok(parsed_exp) = url::Url::parse(expected.trim().trim_end_matches('/')) else {
+            return Err(AppError::Forbidden);
+        };
+        let same_scheme = parsed_origin.scheme().eq_ignore_ascii_case(parsed_exp.scheme());
+        let same_host = parsed_origin
+            .host_str()
+            .map(|h| h.eq_ignore_ascii_case(parsed_exp.host_str().unwrap_or("")))
+            .unwrap_or(false);
+        let same_port = parsed_origin.port_or_known_default() == parsed_exp.port_or_known_default();
+        if same_scheme && same_host && same_port {
             return Ok(());
         }
         return Err(AppError::Forbidden);
     }
-    if let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) {
-        if let Ok(parsed) = url::Url::parse(origin_norm) {
-            let origin_host = match parsed.port() {
-                Some(p) => format!("{}:{p}", parsed.host_str().unwrap_or_default()),
-                None => parsed.host_str().unwrap_or_default().to_string(),
-            };
-            if origin_host.eq_ignore_ascii_case(host) {
-                return Ok(());
-            }
-            return Err(AppError::Forbidden);
-        }
+    let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) else {
+        return Err(AppError::Forbidden);
+    };
+    let origin_host = match parsed_origin.port() {
+        Some(p) => format!("{}:{p}", parsed_origin.host_str().unwrap_or_default()),
+        None => parsed_origin.host_str().unwrap_or_default().to_string(),
+    };
+    if origin_host.eq_ignore_ascii_case(host) {
+        return Ok(());
     }
-    Ok(())
+    Err(AppError::Forbidden)
 }
 
 /// Simple sliding-window rate limiter for auth endpoints.

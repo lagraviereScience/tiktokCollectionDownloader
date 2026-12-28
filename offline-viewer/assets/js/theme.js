@@ -1,0 +1,10 @@
+(function () {
+  "use strict";
+  try {
+    var t = localStorage.getItem("exit-tiktok-offline-theme");
+    if (t !== "light" && t !== "dark") {
+      t = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    }
+    document.documentElement.setAttribute("data-theme", t);
+  } catch (_) {}
+})();

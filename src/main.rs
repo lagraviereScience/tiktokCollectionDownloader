@@ -95,13 +95,19 @@ async fn main() -> anyhow::Result<()> {
         storage,
         worker,
         auth_limiter: RateLimiter::new(20, 60),
+        import_limiter: RateLimiter::new(30, 60),
     };
 
     let index_html = config.frontend_dir.join("index.html");
     let static_service = ServeDir::new(&config.frontend_dir)
         .not_found_service(ServeFile::new(index_html));
 
-    let app = Router::new()
+    let import_routes = Router::new()
+        .route("/api/linktree/import", post(api::linktree::import_linktree_handler))
+        .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024))
+        .layer(RequestBodyLimitLayer::new(4 * 1024 * 1024));
+
+    let general_routes = Router::new()
         .route("/api/health", get(api::health::health_check))
         .route("/api/auth/register", post(api::auth::register))
         .route("/api/auth/login", post(api::auth::login))
@@ -119,7 +125,6 @@ async fn main() -> anyhow::Result<()> {
             "/api/profiles/recent/:id",
             delete(api::recent_profiles::delete_recent_profile_handler),
         )
-        .route("/api/linktree/import", post(api::linktree::import_linktree_handler))
         .route("/api/linktree/snapshots", get(api::linktree::list_linktree_snapshots_handler))
         .route("/api/linktree/metrics", get(api::linktree::get_linktree_metrics_handler))
         .route("/api/jobs", post(api::jobs::create_job).get(api::jobs::list_jobs))
@@ -129,7 +134,17 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/jobs/:id/archive", get(api::jobs::download_archive))
         .route("/api/metrics/pipeline", get(api::jobs::pipeline_metrics))
         .fallback_service(static_service)
-        .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024))
+        .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024));
+
+    let mut app = Router::new()
+        .merge(import_routes)
+        .merge(general_routes)
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self';",
+            ),
+        ))
         .layer(SetResponseHeaderLayer::overriding(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
@@ -142,8 +157,16 @@ async fn main() -> anyhow::Result<()> {
             header::REFERRER_POLICY,
             HeaderValue::from_static("same-origin"),
         ))
-        .layer(TraceLayer::new_for_http())
-        .with_state(state);
+        .layer(TraceLayer::new_for_http());
+
+    if config.cookie_secure {
+        app = app.layer(SetResponseHeaderLayer::overriding(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        ));
+    }
+
+    let app = app.with_state(state);
 
     let listener = tokio::net::TcpListener::bind(&config.bind_addr).await?;
     tracing::info!("Exit TikTok listening on {}", config.bind_addr);

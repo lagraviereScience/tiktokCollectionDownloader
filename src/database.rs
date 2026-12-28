@@ -338,6 +338,7 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     add_column_if_missing(pool, "jobs", "authors_total", "INTEGER NOT NULL DEFAULT 0").await?;
     add_column_if_missing(pool, "jobs", "authors_complete", "INTEGER NOT NULL DEFAULT 0").await?;
     add_column_if_missing(pool, "jobs", "authors_failed", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(pool, "job_authors", "linktree_status", "TEXT NOT NULL DEFAULT 'pending'").await?;
     add_column_if_missing(pool, "job_videos", "description", "TEXT").await?;
     add_column_if_missing(pool, "job_videos", "uploader_id", "TEXT").await?;
     add_column_if_missing(pool, "job_videos", "uploader_display_name", "TEXT").await?;
@@ -346,18 +347,33 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     add_column_if_missing(pool, "job_videos", "published_at_precision", "TEXT").await?;
     add_column_if_missing(pool, "job_videos", "hashtags_json", "TEXT").await?;
 
+    // Additive Linktree v0.15.0 provenance, reclassification & completeness diagnostics columns
+    add_column_if_missing(pool, "linktree_snapshots", "author_id", "TEXT").await?;
+    add_column_if_missing(pool, "linktree_snapshots", "classifier_version", "TEXT NOT NULL DEFAULT 'linktree-classifier/1.0.0'").await?;
+    add_column_if_missing(pool, "linktree_snapshots", "ingest_source", "TEXT NOT NULL DEFAULT 'live_fetch'").await?;
+    add_column_if_missing(pool, "linktree_snapshots", "strategies_attempted_json", "TEXT NOT NULL DEFAULT '[]'").await?;
+    add_column_if_missing(pool, "linktree_snapshots", "truncated", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column_if_missing(pool, "linktree_snapshots", "notes_json", "TEXT NOT NULL DEFAULT '[]'").await?;
+    add_column_if_missing(pool, "linktree_links", "stable_link_key", "TEXT NOT NULL DEFAULT ''").await?;
+    add_column_if_missing(pool, "linktree_links", "classifier_version", "TEXT NOT NULL DEFAULT 'linktree-classifier/1.0.0'").await?;
+
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_jobs_artifacts_expire ON jobs(artifacts_expire_at);",
     )
     .execute(pool)
     .await?;
 
-    // Uniqueness & query indexes for crash-recovery idempotency and author lookups.
-    // Log warnings if legacy pre-existing rows violate uniqueness instead of crashing startup.
+    // Uniqueness & query indexes for crash-recovery idempotency, research queries, and author lookups.
     for idx_sql in [
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_job_collections_unique ON job_collections(job_id, collection_id);",
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_job_videos_unique_per_col ON job_videos(job_id, job_collection_id, video_id);",
         "CREATE INDEX IF NOT EXISTS idx_job_videos_job_author ON job_videos(job_id, author_key);",
+        "CREATE INDEX IF NOT EXISTS idx_linktree_snapshots_user_author_ts ON linktree_snapshots(user_id, author_key, extracted_at DESC, id DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_linktree_snapshots_user_author_url_ts ON linktree_snapshots(user_id, author_key, original_url, extracted_at DESC, id DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_linktree_snapshots_job ON linktree_snapshots(job_id);",
+        "CREATE INDEX IF NOT EXISTS idx_linktree_links_author ON linktree_links(author_key);",
+        "CREATE INDEX IF NOT EXISTS idx_linktree_links_domain ON linktree_links(registrable_domain);",
+        "CREATE INDEX IF NOT EXISTS idx_linktree_links_norm_url ON linktree_links(normalized_url);",
     ] {
         if let Err(e) = sqlx::query(idx_sql).execute(pool).await {
             tracing::warn!(sql = idx_sql, error = %e, "could not create optional index on existing database");

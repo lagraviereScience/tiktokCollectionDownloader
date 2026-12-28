@@ -9,25 +9,25 @@ Mandatory stack implemented:
 - Offline viewer: Self-contained HTML/CSS/JS inside every ZIP (zero external network calls)
 - Downloading: `yt-dlp` 2026.12.12 with `curl_cffi` impersonation (`tiktok:collection` extractor)
 - Media processing: `ffmpeg` + `ffprobe` (5.1.9 in container)
-- Deployment: Multi-stage Docker image (`exit-tiktok:0.14.0`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `209`, existing Traefik (`https://tiktok.kouskous.stream`)
+- Deployment: Multi-stage Docker image (`exit-tiktok:0.15.0`), Docker Compose (`pull_policy: never`, `runtime: nvidia`), Portainer stack `209`, existing Traefik (`https://tiktok.kouskous.stream`)
 
 ## B. Current project status
-- Overall status: Deployed & live (`exit-tiktok:0.14.0` healthy)
-- Current phase: v0.14.0 Linktree structured extraction engine, longitudinal snapshots, pseudonymized-by-default research CSV/JSON/Data-Dictionary exports, **Linktree & External Presence** stats tab, and enriched ReplicatedBio deployed and verified live
+- Overall status: Deployed & live (`exit-tiktok:0.15.0` healthy)
+- Current phase: v0.15.0 comprehensive quality, maturity, security, PSL, research-integrity, and production-polish release deployed and verified live
 - Main frontend: Unchanged from `0.10.0` (WCAG 2.2 AA hardened, `impeccable detect` returns `[]`)
-- Backend: Added modular `src/linktree/{mod,models,classifier,parser,fetcher,exports}.rs`, `src/api/linktree.rs`, SQLite `linktree_snapshots` & `linktree_links` tables, worker integration, and ZIP `research/` packaging (`schema_version: 4` / `schemaVersion: 3`); `66/66` release unit tests passing
-- Offline application: Added `offline-viewer/assets/js/linktree_stats.js` (**Linktree & External Presence** 8th stats tab with explicit denominators, 10-status missing-data chart/table, histogram, platform prevalence/position/co-occurrence/duplicate tables, destination categories, registrable domains, longitudinal diffs, local Blob CSV/JSON/Data-Dictionary exports with pseudonymization ON by default) and enriched `authors.js` ReplicatedBio metadata badges; verified via Node ground-truth tests and Firefox `153.9.0esr` (`file://`, dark/light/mobile)
-- Docker deployment: Built locally (`exit-tiktok:0.14.0`, `56a178769e14`, `719MB`), rollback image `exit-tiktok:0.13.0` (`ed6a74a34f8c`, `718MB`), deployed via Portainer stack `209` (`979d4000bff8`), `impeccable doctor` reports `No drift found. Every artifact matches what this version reads.`
+- Backend: Fixed all 4 CRITICAL and 12 HIGH findings from independent `rust-reviewer` + `security-reviewer` audits: live Rust `reqwest` Linktree verification (`200 OK`), full Mozilla PSL (`psl = "2"`), nonced `rekey_snapshot()`, bounded LRU+TTL singleflight cache with working conditional GET/`304`, parser completeness truthfulness + memory-amplification caps, `not_found` status, single-fetch Linktree dedup, `job_authors.linktree_status` crash recovery, batched SQLite loader, `handle:`→`id:` alias reconciliation, formula-safe CRLF exports + honest pseudonymization, hardened `POST /api/linktree/import` (CSRF/auth/rate-limit before JSON parse, 4 MiB route cap, `spawn_blocking`), CSP+HSTS headers, symlink/Windows/bidi ZIP safety; `69/69` release unit tests passing
+- Offline application: Strict offline CSP (`default-src 'none'; script-src 'self'; connect-src 'none'`) with extracted `theme.js`, cross-archive `window.ExitTikTokLinktree` reset, `blocked_ssrf` anchor guard in ReplicatedBio, `Map` prototype safety, creator-level co-occurrence & primary-link position stats, small-sample notices (`n < 10`), formula-safe CRLF exports, verified via Node benchmarks (`10,000` authors in `146 ms` stats / `434 ms` CSV) and Firefox `153.9.0esr` (`file://`)
+- Docker deployment: Built locally (`exit-tiktok:0.15.0`, `a979ab083789`, `721MB`), rollback image `exit-tiktok:0.14.0` (`56a178769e14`, `719MB`), deployed via Portainer stack `209` (`27d829026c94`), `impeccable doctor` reports `No drift found. Every artifact matches what this version reads.`
 
 ## C. Repository information
 - Repository location: `/home/mrjay/Desktop/apps/myrepo/tiktokCollectionDownloader`
 - Current branch: `main`
 - Remote: `origin` (`git@github.com:lagraviereScience/tiktokCollectionDownloader.git`)
 - Base commit: `d211a67` (`Initial commit`)
-- Previous commits: `4c3f406` (`0.13.0`), `902beb1` (`0.12.0`), `7ede78b` (`0.11.0`), `8e0dd0b` (`0.10.0`), `ac75d42` (`0.9.0`), `ba61b69` (`0.8.0`), `fec8dd9`, `a5e9169` (`0.7.0`), `e72952b` (`0.6.0`), `a045ac5` (`0.5.0`), `c4b96c9` (`0.4.0`), `0a3aaf0` (`0.3.1`), `659a095` (`0.3.0`), `11402b3` (`0.2.1`)
+- Previous commits: `4396d12` (`0.14.0`), `4c3f406` (`0.13.0`), `902beb1` (`0.12.0`), `7ede78b` (`0.11.0`), `8e0dd0b` (`0.10.0`), `ac75d42` (`0.9.0`), `ba61b69` (`0.8.0`), `fec8dd9`, `a5e9169` (`0.7.0`), `e72952b` (`0.6.0`), `a045ac5` (`0.5.0`), `c4b96c9` (`0.4.0`), `0a3aaf0` (`0.3.1`), `659a095` (`0.3.0`), `11402b3` (`0.2.1`)
 - Latest pushed commit on `origin/main`: synchronized via permanent `~/.ssh/config` `Host github.com` block
 - Git identity: `JL <noneOfYa@business>` (preserved)
-- Working tree: Clean after committing v0.14.0 changes
+- Working tree: Clean after committing v0.15.0 changes
 
 ## D. Completed work
 - **Backend (`src/`)**:
@@ -68,16 +68,21 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 | Test area | Status | Details |
 |---|---|---|
 | Backend compilation | Passed | `cargo build --release` in Docker builder stage |
-| Backend unit tests | Passed | 66/66 passed via `cargo test --release` in Docker (`exit-tiktok:0.14.0`) |
+| Backend unit tests | Passed | 69/69 passed via `cargo test --release` in Docker (`exit-tiktok:0.15.0`) |
 | Frontend build | Passed | `npm run build` in `node:22-alpine` |
 | Encoding tests | Passed | Unit tests + live FFmpeg portrait test (`normal` & `aggressive`) |
 | Download integration | Partial | Live discovery of 14 Collections verified via API & `yt-dlp --flat-playlist`; full multi-video ZIP download job not yet executed end-to-end |
 | Offline app | Partial | Static audit confirmed zero external URLs; interactive browser `file://` walkthrough not yet run |
 | Security checks | Passed | SSRF blocked (`400`), short password rejected (`400`), 6-char simple password accepted (`201`), HTTP-only cookie verified, `cap_drop: ALL`, non-root user `1000:1000` |
-| Docker build | Passed | `exit-tiktok:0.14.0` (`56a178769e14`, `719MB`); rollback `exit-tiktok:0.13.0` (`ed6a74a34f8c`, `718MB`) |
+| Docker build | Passed | `exit-tiktok:0.15.0` (`a979ab083789`, `721MB`); rollback `exit-tiktok:0.14.0` (`56a178769e14`, `719MB`) |
 | Portainer deployment | Passed | Stack `209` (`exit-tiktok`), container `Up (healthy)`, `/api/health` returns `{"database":true,"service":"exit-tiktok","status":"ok"}` |
 
 ## J. Known bugs and blockers
+- **0.15.0 shipped (2026-12-28)**:
+  - **Independent audits resolved (`rust-reviewer` + `security-reviewer`)**: fixed cache-hit/304 snapshot PK reuse (`rekey_snapshot` + UUID nonce + checked `INSERT`), pseudonymization leakage in `research/linktree_dataset.{json,js}` (strict allowlist `pseudonymize_snapshot` / `pseudonymize_diff`) & CSV exports (domain generalization + free-text omission), failed-retry link erasure & destructive diffs (separated `latest_successful` vs `latest_attempt`), parser completeness falsehoods (`semantic_html` never claims `Complete`, raw JSON schema validation, `has_page_password` check before `Complete`, `notes` vs `warnings`, memory-amplification caps), `LinktreeFetcher` redirects (reuses `fetch_conditional_safe_with_policy`), dead conditional-GET/304 code (bounded LRU+TTL singleflight cache scoped by `user_id`), duplicate Linktree fetches (`authors/links.rs` skips Linktree), `job_authors.linktree_status` crash recovery, `handle:`→`id:` alias reconciliation, batched `load_snapshots_for_authors()`, intra-snapshot `link_id` collisions (monotonic ordinal), `/api/linktree/import` 4 MiB route cap + auth/CSRF/rate-limit before JSON parse + `spawn_blocking`, CSV formula-injection neutralization (CRLF `\r\n`, Rust + JS), symlink/Windows/bidi ZIP checks, strict offline CSP (`theme.js`), cross-archive `window.ExitTikTokLinktree` reset, `blocked_ssrf` anchor guard, and `Map` prototype safety.
+  - **Live Rust `reqwest` verification**: `reqwest 0.12` (`rustls-tls`) returned `HTTP 200 OK` against `https://linktr.ee/robots.txt` (11 KB), `/tiktok` (268 KB, `ETag`, `__NEXT_DATA__`, JSON-LD), and `/spotify` (239 KB, `ETag`, `__NEXT_DATA__`, JSON-LD) with zero stealth/impersonation/cookies.
+  - **Full Mozilla PSL (`psl = "2"`)**: replaced handwritten ccTLD subset with native compiled Mozilla Public Suffix List + multi-tenant creator-space preservation + offline `reclassify_link_record()`.
+  - **Remaining limitations**: XLSX export omitted intentionally to preserve zero-dependency offline LocalApp (RFC 4180 CRLF formula-safe CSV + JSON + Data Dictionary provided); full `TikTok Collection -> ZIP -> browser` interactive run with a real Linktree creator remains pending on production; Chrome/Chromium/Edge unavailable on this headless Linux host (verified on Firefox `153.9.0esr`); 8 minor unused-helper compiler warnings (intentional `reclassify_link_record`/`metrics` library hooks + pre-existing `comments/` fields).
 - **0.14.0 shipped (2026-12-28)**:
   - **Linktree HTTP 403 root-cause finding**: Python `urllib` received `HTTP 403 server=Varnish` even on `robots.txt` with an honest UA, whereas standard `curl` (no stealth, no impersonation, no cookies) received `HTTP 200 OK` (268 KB, `ETag` present) on both `--http1.1` and `--http2` from both host and inside the Docker container. Linktree offers no general-purpose public REST API for reading arbitrary profiles. Accordingly, Exit TikTok uses an honest SSRF-safe `reqwest` client (zero stealth/impersonation/CAPTCHA bypass) plus an authorized manual import endpoint (`POST /api/linktree/import`) for legitimately obtained public HTML/JSON.
   - **Modular `src/linktree/` engine**: 10-state `LinktreeExtractionStatus`, `PlatformConfidence`, embedded common PSL subset + 35+ platform registry (`classifier.rs`), 5-strategy parser (`__NEXT_DATA__`, raw JSON import, generic hydration JSON, JSON-LD, semantic HTML + OG/canonical fallback), duplicate retention (`is_duplicate`/`duplicate_of_id`), conditional `ETag`/`Last-Modified` cache (`304 Not Modified`), per-domain pacing, SHA-256 provenance, RFC 4180 CSV + Data Dictionary exports (`exports.rs`), append-only SQLite tables (`linktree_snapshots` + `linktree_links`), and longitudinal diffs.
@@ -159,7 +164,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 
 ## K. Deployment status
 - Dockerfile: Exists (`Dockerfile`)
-- Local image: Built (`exit-tiktok:0.14.0`, `56a178769e14`, `719MB`; rollback `exit-tiktok:0.13.0` / `ed6a74a34f8c`)
+- Local image: Built (`exit-tiktok:0.15.0`, `a979ab083789`, `721MB`; rollback `exit-tiktok:0.14.0` / `56a178769e14`)
 - Compose file: Exists (`docker-compose.yml`, `pull_policy: never`, no `build:` directive)
 - Portainer stack: Created (`209`, name `exit-tiktok`, endpoint `6`)
 - Traefik: Configured via labels on existing `traefik_public` network (Traefik stack `7` modified 2026-12-23: ACME challenge type only)
@@ -187,7 +192,7 @@ Host directory: `/home/mrjay/Desktop/apps/tiktokCollectionDownloader` → `/data
 
 ## O. Handoff metadata
 - Date: 2026-12-28
-- Reason: v0.14.0 Linktree structured extraction engine, longitudinal snapshots, pseudonymized-by-default research CSV/JSON/Data-Dictionary exports, Linktree & External Presence stats tab, and enriched ReplicatedBio built, verified (66/66 tests, Node ground-truth, Firefox file:// dark/light/mobile, Impeccable doctor clean), deployed via Portainer stack `209`, committed, and pushed to `origin/main`
+- Reason: v0.15.0 comprehensive quality, maturity, security, full Mozilla PSL, parser completeness, bounded singleflight cache, formula-safe pseudonymized exports, strict offline CSP, and LocalApp polish built, verified (69/69 Rust tests, Node ground-truth & 10k-author benchmarks, live reqwest Linktree 200 OK probe, Firefox file:// CSP screenshots, Impeccable doctor clean), deployed via Portainer stack `209`, tagged `v0.15.0`, committed, and pushed to `origin/main`
 - Credit status: Numerical credit balance not exposed by environment
 - Branch: `main`
 - Working tree: Clean and synchronized with `origin/main`

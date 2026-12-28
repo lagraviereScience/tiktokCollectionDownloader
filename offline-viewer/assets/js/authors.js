@@ -724,8 +724,13 @@
             top.appendChild(el("span", "bio-source-pill", l.source));
           }
           if (l.status && l.status !== "available") {
-            const sm = statusBadgeMeta(l.status === "no_links_found" ? "unavailable" : l.status);
-            top.appendChild(el("span", sm.cls, l.status.replace(/_/g, " ")));
+            const isDelegatedLt = l.status === "not_applicable" && /^linktree/i.test(String(l.title || ""));
+            if (isDelegatedLt) {
+              top.appendChild(el("span", "bio-source-pill", "Analyzed below"));
+            } else {
+              const sm = statusBadgeMeta(l.status === "no_links_found" ? "unavailable" : l.status);
+              top.appendChild(el("span", sm.cls, l.status.replace(/_/g, " ")));
+            }
           }
           li.appendChild(top);
           if (l.url) {
@@ -753,23 +758,44 @@
     if (ltProfiles.length > 0) {
       const ltSection = el("section", "bio-section");
       ltSection.appendChild(el("h2", "bio-section-title", "Structured Linktree metadata"));
+      ltSection.appendChild(
+        el(
+          "p",
+          "bio-snapshot-note",
+          "Extracted facts (title, URL, position, section) come directly from the public Linktree response. Platform, category, and confidence pills are inferred locally by the classification registry."
+        )
+      );
       for (const lp of ltProfiles) {
         const box = el("div", "lt-bio-box");
         const metaRow = el("div", "lt-bio-meta");
         metaRow.appendChild(el("span", `status-pill ${lp.status === "complete" ? "status-complete" : lp.status === "access_denied" ? "status-partial" : "status-muted"}`, String(lp.status || "").replace(/_/g, " ")));
         if (lp.extraction_method && lp.extraction_method !== "none") {
-          metaRow.appendChild(el("span", "bio-source-pill", lp.extraction_method));
+          metaRow.appendChild(el("span", "bio-source-pill", `method: ${lp.extraction_method}`));
+        }
+        if (lp.ingest_source) {
+          metaRow.appendChild(el("span", "bio-source-pill", `source: ${String(lp.ingest_source).replace(/_/g, " ")}`));
         }
         if (lp.parser_version) {
           metaRow.appendChild(el("span", "bio-id-chip", lp.parser_version));
         }
+        if (lp.classifier_version) {
+          metaRow.appendChild(el("span", "bio-id-chip", lp.classifier_version));
+        }
         if (typeof lp.completeness === "number") {
           metaRow.appendChild(el("span", "bio-id-chip tabular", `Completeness ${Math.round(lp.completeness * 100)}%`));
+        }
+        if (lp.truncated) {
+          metaRow.appendChild(el("span", "status-pill status-partial", "Truncated (>200 links)"));
         }
         if (lp.content_sha256) {
           metaRow.appendChild(el("span", "bio-id-chip", `SHA-256 ${String(lp.content_sha256).slice(0, 12)}…`));
         }
         box.appendChild(metaRow);
+        if (lp.extracted_at) {
+          box.appendChild(
+            el("div", "bio-link-note", `Observed ${formatDateSafe(lp.extracted_at, "timestamp")}${Array.isArray(lp.strategies_attempted) && lp.strategies_attempted.length ? ` · Strategies tried: ${lp.strategies_attempted.join(", ")}` : ""}`)
+          );
+        }
 
         const lpLinks = Array.isArray(lp.links) ? lp.links : [];
         if (lpLinks.length > 0) {
@@ -777,7 +803,8 @@
           for (const item of lpLinks) {
             const li = el("li", "bio-link-item");
             const top = el("div", "bio-link-top");
-            if (isSafeExternalUrl(item.original_url)) {
+            const isBlockedSsrf = item.validation_status === "blocked_ssrf";
+            if (!isBlockedSsrf && isSafeExternalUrl(item.original_url)) {
               const a = document.createElement("a");
               a.href = item.original_url;
               a.target = "_blank";
@@ -787,9 +814,12 @@
               top.appendChild(a);
             } else {
               top.appendChild(el("span", "bio-link-anchor", item.title || item.original_url || "Link"));
+              if (isBlockedSsrf) {
+                top.appendChild(el("span", "status-pill status-failed", "Blocked unsafe URL"));
+              }
             }
             if (item.platform && item.platform !== "unknown") {
-              top.appendChild(el("span", "lt-chip lt-chip-platform", item.platform));
+              top.appendChild(el("span", "lt-chip lt-chip-platform", `Inferred: ${item.platform}`));
             }
             if (item.category) {
               top.appendChild(el("span", "lt-chip", String(item.category).replace(/_/g, " ")));
@@ -820,6 +850,9 @@
           box.appendChild(ul);
         } else if (Array.isArray(lp.warnings) && lp.warnings.length > 0) {
           box.appendChild(el("p", "bio-empty", lp.warnings.join(" · ")));
+        }
+        if (Array.isArray(lp.notes) && lp.notes.length > 0) {
+          box.appendChild(el("p", "bio-link-note", lp.notes.join(" · ")));
         }
         ltSection.appendChild(box);
       }

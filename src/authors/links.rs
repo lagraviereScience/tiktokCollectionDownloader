@@ -172,6 +172,25 @@ pub async fn collect_author_links(
             continue;
         };
 
+        if agg == LinkAggregator::Linktree {
+            // Linktree extraction is performed ONCE via the paced, cached, singleflight
+            // `crate::linktree::LinktreeFetcher` inside the worker pipeline.
+            push_or_upgrade_link(
+                &mut results,
+                &mut url_index,
+                AuthorLink {
+                    title: "Linktree".to_string(),
+                    url,
+                    description: None,
+                    source,
+                    status: LinkExtractionStatus::NotApplicable,
+                    position: None,
+                    note: None,
+                },
+            );
+            continue;
+        }
+
         if agg_fetches >= MAX_AGGREGATOR_FETCHES_PER_AUTHOR {
             push_or_upgrade_link(
                 &mut results,
@@ -570,6 +589,16 @@ pub fn decode_html_entities(s: &str) -> String {
                         "quot" => Some('"'),
                         "apos" => Some('\''),
                         "nbsp" => Some(' '),
+                        "rsquo" => Some('\u{2019}'),
+                        "lsquo" => Some('\u{2018}'),
+                        "rdquo" => Some('\u{201D}'),
+                        "ldquo" => Some('\u{201C}'),
+                        "mdash" => Some('\u{2014}'),
+                        "ndash" => Some('\u{2013}'),
+                        "hellip" => Some('\u{2026}'),
+                        "copy" => Some('\u{00A9}'),
+                        "reg" => Some('\u{00AE}'),
+                        "trade" => Some('\u{2122}'),
                         _ if entity.starts_with("#x") || entity.starts_with("#X") => {
                             u32::from_str_radix(&entity[2..], 16)
                                 .ok()

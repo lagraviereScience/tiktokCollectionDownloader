@@ -21,6 +21,8 @@ pub struct ArchiveManifest {
     pub linktree_included: bool,
     pub total_collections: usize,
     pub total_videos: usize,
+    #[serde(default)]
+    pub collection_memberships: usize,
     pub total_authors: usize,
     pub authors_complete: usize,
     pub authors_failed: usize,
@@ -183,6 +185,8 @@ pub struct ArchiveIndex {
     pub linktree_included: bool,
     pub total_collections: usize,
     pub total_videos: usize,
+    #[serde(default)]
+    pub collection_memberships: usize,
     pub total_authors: usize,
     pub authors_complete: usize,
     pub authors_failed: usize,
@@ -431,6 +435,7 @@ pub fn build_archive_index(
         linktree_included: manifest.linktree_included,
         total_collections: collections.len(),
         total_videos: seen_unique_vid_ids.len(),
+        collection_memberships: manifest.collection_memberships,
         total_authors: authors.len(),
         authors_complete: manifest.authors_complete,
         authors_failed: manifest.authors_failed,
@@ -887,10 +892,16 @@ where
     report(bytes_written, files_packed);
 
     // 4e. Pack research-grade CSV exports, data dictionary, and Linktree dataset (.json + .js)
+    const MAX_RESEARCH_FILE_BYTES: u64 = 64 * 1024 * 1024;
     for rf in research_files {
-        if !is_safe_archive_path(&rf.archive_path) {
+        if !is_safe_archive_path(&rf.archive_path) || !rf.archive_path.starts_with("research/") {
             let _ = std::fs::remove_file(tmp_zip);
             return Err(format!("Refusing unsafe research archive path: {}", rf.archive_path));
+        }
+        let r_len = std::fs::metadata(&rf.disk_path).map(|m| m.len()).unwrap_or(0);
+        if r_len > MAX_RESEARCH_FILE_BYTES {
+            let _ = std::fs::remove_file(tmp_zip);
+            return Err(format!("Research file exceeds 64 MiB cap: {}", rf.archive_path));
         }
         let raw_bytes = std::fs::read(&rf.disk_path).map_err(|e| {
             let _ = std::fs::remove_file(tmp_zip);
@@ -996,9 +1007,25 @@ pub fn validate_archive_zip(
         zip::ZipArchive::new(f).map_err(|e| format!("Corrupt ZIP central directory: {e}"))?;
 
     let mut entries = std::collections::HashSet::with_capacity(archive.len());
-    for name in archive.file_names() {
-        if !entries.insert(name.to_string()) {
+    let mut entries_lower = std::collections::HashSet::with_capacity(archive.len());
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Cannot inspect ZIP entry #{i}: {e}"))?;
+        let name = entry.name().to_string();
+        if let Some(mode) = entry.unix_mode() {
+            if (mode & 0o170000) == 0o120000 {
+                return Err(format!("ZIP contains forbidden symlink entry: {name}"));
+            }
+        }
+        if !name.ends_with('/') && !is_safe_archive_path(&name) {
+            return Err(format!("Unsafe path inside ZIP entry: {name}"));
+        }
+        if !entries.insert(name.clone()) {
             return Err(format!("Duplicate ZIP entry detected: {name}"));
+        }
+        if !entries_lower.insert(name.to_ascii_lowercase()) {
+            return Err(format!("Case-insensitive duplicate ZIP entry detected: {name}"));
         }
     }
 
@@ -1064,6 +1091,7 @@ pub fn validate_archive_zip(
     }
     if idx_val["totalCollections"] != manifest_val["total_collections"]
         || idx_val["totalAuthors"] != manifest_val["total_authors"]
+        || idx_val["totalVideos"] != manifest_val["total_videos"]
     {
         return Err("archive-index.js counts do not match manifest.json".to_string());
     }
@@ -1109,6 +1137,12 @@ pub fn validate_archive_zip(
             return Err(format!("Missing comment script entry in archive: {expected_js}"));
         }
         let cj_text = read_entry_capped(&mut archive, &expected_js)?;
+        let Some((_, c_json)) = cj_text.trim().split_once("] = ") else {
+            return Err(format!("Comment script '{expected_js}' missing bootstrap assignment"));
+        };
+        let c_body = c_json.strip_suffix(';').ok_or_else(|| format!("Comment script '{expected_js}' missing trailing semicolon"))?;
+        let _: serde_json::Value = serde_json::from_str(c_body)
+            .map_err(|e| format!("Comment script '{expected_js}' payload is invalid JSON: {e}"))?;
         if !cj_text.contains("window.ExitTikTokComments") {
             return Err(format!("Comment script '{expected_js}' missing bootstrap wrapper"));
         }
@@ -1129,6 +1163,12 @@ pub fn validate_archive_zip(
             return Err(format!("Missing author script entry in archive: {expected_js}"));
         }
         let aj_text = read_entry_capped(&mut archive, &expected_js)?;
+        let Some((_, a_json)) = aj_text.trim().split_once("] = ") else {
+            return Err(format!("Author script '{expected_js}' missing bootstrap assignment"));
+        };
+        let a_body = a_json.strip_suffix(';').ok_or_else(|| format!("Author script '{expected_js}' missing trailing semicolon"))?;
+        let _: serde_json::Value = serde_json::from_str(a_body)
+            .map_err(|e| format!("Author script '{expected_js}' payload is invalid JSON: {e}"))?;
         if !aj_text.contains("window.ExitTikTokAuthors") {
             return Err(format!("Author script '{expected_js}' missing bootstrap wrapper"));
         }
@@ -1159,6 +1199,44 @@ pub fn validate_archive_zip(
         }
     }
 
+    if manifest_val["linktree_included"].as_bool() == Some(true) {
+        for req_rf in [
+            "research/authors.csv",
+            "research/linktree_profiles.csv",
+            "research/linktree_links.csv",
+            "research/platform_summary.csv",
+            "research/data_dictionary.json",
+            "research/linktree_dataset.json",
+            "research/linktree_dataset.js",
+        ] {
+            let full = format!("{root}/{req_rf}");
+            if !entries.contains(&full) {
+                return Err(format!("Missing required research entry in archive: {full}"));
+            }
+        }
+        let author_ids: std::collections::HashSet<&str> = manifest_val["authors"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x["id"].as_str()).collect())
+            .unwrap_or_default();
+        let ds_text = read_entry_capped(&mut archive, &format!("{root}/research/linktree_dataset.json"))?;
+        let ds_val: serde_json::Value = serde_json::from_str(&ds_text)
+            .map_err(|e| format!("research/linktree_dataset.json is invalid JSON: {e}"))?;
+        if let Some(profs) = ds_val["profiles"].as_array() {
+            if let Some(expected_total) = manifest_val["linktree_profiles_total"].as_u64() {
+                if profs.len() as u64 != expected_total {
+                    return Err("linktree_dataset.json profile count does not match manifest.json".to_string());
+                }
+            }
+            for p in profs {
+                if let Some(aid) = p["author_id"].as_str() {
+                    if !author_ids.is_empty() && !author_ids.contains(aid) {
+                        return Err(format!("Dangling author_id '{aid}' in linktree_dataset.json"));
+                    }
+                }
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -1167,12 +1245,18 @@ fn sum_dir_bytes(dir: &Path) -> (u64, usize) {
     let mut files = 0usize;
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
             let p = entry.path();
-            if p.is_dir() {
+            if ft.is_dir() {
                 let (b, f) = sum_dir_bytes(&p);
                 bytes += b;
                 files += f;
-            } else if p.is_file() {
+            } else if ft.is_file() {
                 bytes += std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
                 files += 1;
             }
@@ -1190,16 +1274,24 @@ fn add_dir_recursive<W: Write + io::Seek>(
 ) -> Result<(u64, usize), String> {
     let mut bytes = 0u64;
     let mut files = 0usize;
-    let entries = std::fs::read_dir(current_dir)
-        .map_err(|e| format!("Failed to read offline viewer dir {:?}: {e}", current_dir))?;
+    let mut entries: Vec<_> = std::fs::read_dir(current_dir)
+        .map_err(|e| format!("Failed to read offline viewer dir {:?}: {e}", current_dir))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Dir entry error: {e}"))?;
+    entries.sort_by_key(|e| e.file_name());
     for entry in entries {
-        let entry = entry.map_err(|e| format!("Dir entry error: {e}"))?;
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("File type error: {e}"))?;
+        if ft.is_symlink() {
+            return Err(format!("Refusing symlink inside offline viewer dir: {:?}", entry.path()));
+        }
         let path = entry.path();
-        if path.is_dir() {
+        if ft.is_dir() {
             let (sb, sf) = add_dir_recursive(zip, base_dir, &path, archive_root, opts)?;
             bytes += sb;
             files += sf;
-        } else if path.is_file() {
+        } else if ft.is_file() {
             let rel = path
                 .strip_prefix(base_dir)
                 .map_err(|e| format!("Strip prefix error: {e}"))?;
@@ -1231,12 +1323,30 @@ pub fn is_safe_archive_path(p: &str) -> bool {
         || p.starts_with('\\')
         || p.contains('\\')
         || p.contains(':')
-        || p.chars().any(|c| c.is_control())
+        || p.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+                )
+        })
     {
         return false;
     }
     !p.split('/').any(|seg| {
-        seg.is_empty() || seg == "." || seg == ".." || seg.ends_with('.') || seg.ends_with(' ')
+        if seg.is_empty() || seg == "." || seg == ".." || seg.ends_with('.') || seg.ends_with(' ') {
+            return true;
+        }
+        let stem = seg.split('.').next().unwrap_or("").to_ascii_uppercase();
+        matches!(
+            stem.as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+                | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+        )
     })
 }
 
@@ -1256,6 +1366,9 @@ mod tests {
         assert!(!is_safe_archive_path("file:///etc/passwd"));
         assert!(!is_safe_archive_path("https://evil.com/video.mp4"));
         assert!(!is_safe_archive_path("C:/Windows/win.ini"));
+        assert!(!is_safe_archive_path("collections/CON/v1.mp4"));
+        assert!(!is_safe_archive_path("collections/NUL.mp4"));
+        assert!(!is_safe_archive_path("collections/a\u{202E}4pm.mp4"));
     }
 
     #[test]
@@ -1295,6 +1408,7 @@ mod tests {
             linktree_included: false,
             total_collections: 1,
             total_videos: 2,
+            collection_memberships: 2,
             total_authors: 0,
             authors_complete: 0,
             authors_failed: 0,
@@ -1373,11 +1487,12 @@ mod tests {
             linktree_included: true,
             total_collections: 1,
             total_videos: 1,
+            collection_memberships: 1,
             total_authors: 1,
             authors_complete: 1,
             authors_failed: 0,
-            linktree_profiles_total: 1,
-            linktree_links_total: 1,
+            linktree_profiles_total: 0,
+            linktree_links_total: 0,
             failed_videos: 0,
             total_text_comments: 0,
             total_replies: 0,
@@ -1441,9 +1556,17 @@ mod tests {
         let author_file = dir.join("author-001.json");
         std::fs::write(&author_file, br#"{"schema_version":1,"author_id":"author-001","bio":"Hi </script>","links":[]}"#).unwrap();
         let lt_dataset_file = dir.join("linktree_dataset.json");
-        std::fs::write(&lt_dataset_file, br#"{"schema_version":1,"profiles":[],"snapshots":[],"diffs":[]}"#).unwrap();
+        std::fs::write(&lt_dataset_file, br#"{"schema_version":2,"profiles":[],"snapshots":[],"diffs":[]}"#).unwrap();
         let lt_csv_file = dir.join("linktree_profiles.csv");
-        std::fs::write(&lt_csv_file, b"snapshot_id,author_id\n").unwrap();
+        std::fs::write(&lt_csv_file, b"snapshot_id,author_id\r\n").unwrap();
+        let auth_csv = dir.join("authors.csv");
+        std::fs::write(&auth_csv, b"author_id\r\n").unwrap();
+        let links_csv = dir.join("linktree_links.csv");
+        std::fs::write(&links_csv, b"link_id\r\n").unwrap();
+        let plat_csv = dir.join("platform_summary.csv");
+        std::fs::write(&plat_csv, b"platform\r\n").unwrap();
+        let dict_json = dir.join("data_dictionary.json");
+        std::fs::write(&dict_json, br#"{"schema_version":2}"#).unwrap();
 
         let mut saw_validating = false;
         let mut saw_progress = false;
@@ -1466,14 +1589,12 @@ mod tests {
                 disk_path: author_file,
             }],
             &[
-                ResearchFileToPack {
-                    archive_path: "research/linktree_dataset.json".to_string(),
-                    disk_path: lt_dataset_file,
-                },
-                ResearchFileToPack {
-                    archive_path: "research/linktree_profiles.csv".to_string(),
-                    disk_path: lt_csv_file,
-                },
+                ResearchFileToPack { archive_path: "research/authors.csv".to_string(), disk_path: auth_csv },
+                ResearchFileToPack { archive_path: "research/linktree_profiles.csv".to_string(), disk_path: lt_csv_file },
+                ResearchFileToPack { archive_path: "research/linktree_links.csv".to_string(), disk_path: links_csv },
+                ResearchFileToPack { archive_path: "research/platform_summary.csv".to_string(), disk_path: plat_csv },
+                ResearchFileToPack { archive_path: "research/data_dictionary.json".to_string(), disk_path: dict_json },
+                ResearchFileToPack { archive_path: "research/linktree_dataset.json".to_string(), disk_path: lt_dataset_file },
             ],
             |p| {
                 if p.files_packed > 0 {

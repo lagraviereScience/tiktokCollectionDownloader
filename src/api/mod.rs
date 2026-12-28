@@ -21,4 +21,5 @@ pub struct AppState {
     pub storage: Storage,
     pub worker: WorkerHandle,
     pub auth_limiter: RateLimiter,
+    pub import_limiter: RateLimiter,
 }

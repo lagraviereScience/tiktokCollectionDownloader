@@ -225,16 +225,35 @@ pub fn build_safe_client() -> Result<Client, String> {
         .map_err(|e| format!("Failed to build HTTP client: {e}"))
 }
 
+/// Strip query strings and fragments before logging URLs to prevent leaking tokens.
+pub fn redact_url_for_log(url: &Url) -> String {
+    match url.host_str() {
+        Some(h) => format!("{}://{}{}", url.scheme(), h, url.path()),
+        None => "[invalid-url]".to_string(),
+    }
+}
+
+pub struct ConditionalFetchResult {
+    pub status: u16,
+    pub final_url: String,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub retry_after_secs: Option<u64>,
+    pub body: String,
+}
+
 /// Fetch a URL safely across up to `MAX_EXTERNAL_REDIRECTS` hops with an overall deadline,
-/// disallowing HTTPS → HTTP downgrades, enforcing an optional host allowlist predicate,
-/// checking `Content-Type`, disabling automatic compression negotiation, and capping body bytes.
-/// Returns sanitized user-facing error strings (never internal IPs or raw resolver errors).
-pub async fn fetch_text_safe_with_policy<F>(
+/// optional conditional GET headers (`If-None-Match` / `If-Modified-Since`),
+/// HTTPS → HTTP downgrade protection, host allowlist enforcement, strict `Content-Type`
+/// validation (rejecting missing MIME on `200 OK`), and capped body reads.
+pub async fn fetch_conditional_safe_with_policy<F>(
     client: &Client,
     initial_url: &str,
     max_bytes: usize,
+    if_none_match: Option<&str>,
+    if_modified_since: Option<&str>,
     allowed_host: Option<F>,
-) -> Result<(u16, String, String), String>
+) -> Result<ConditionalFetchResult, String>
 where
     F: Fn(&str) -> bool,
 {
@@ -249,29 +268,33 @@ where
         let mut saw_https = current.scheme() == "https";
 
         for _hop in 0..=MAX_EXTERNAL_REDIRECTS {
-            let resp: Response = client
+            let mut req = client
                 .get(current.clone())
                 .header(
                     "Accept",
                     "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 )
                 .header("Accept-Language", "en-US,en;q=0.9")
-                .header("Accept-Encoding", "identity")
-                .send()
-                .await
-                .map_err(|e| {
-                    tracing::warn!(url = %current, error = %e, "safe external fetch failed");
-                    if e.is_timeout() {
-                        "Request timed out".to_string()
-                    } else if e.is_connect() {
-                        "Connection blocked or failed".to_string()
-                    } else {
-                        "Request failed".to_string()
-                    }
-                })?;
+                .header("Accept-Encoding", "identity");
+            if let Some(etag) = if_none_match {
+                req = req.header(reqwest::header::IF_NONE_MATCH, etag);
+            }
+            if let Some(lm) = if_modified_since {
+                req = req.header(reqwest::header::IF_MODIFIED_SINCE, lm);
+            }
 
-            let status = resp.status();
-            let code = status.as_u16();
+            let resp: Response = req.send().await.map_err(|e| {
+                tracing::warn!(url = %redact_url_for_log(&current), error = %e, "safe external fetch failed");
+                if e.is_timeout() {
+                    "Request timed out".to_string()
+                } else if e.is_connect() {
+                    "Connection blocked or failed".to_string()
+                } else {
+                    "Request failed".to_string()
+                }
+            })?;
+
+            let code = resp.status().as_u16();
             if matches!(code, 301 | 302 | 303 | 307 | 308) {
                 let loc = resp
                     .headers()
@@ -296,12 +319,47 @@ where
                 continue;
             }
 
-            if !is_allowed_content_type(&resp) {
+            let etag = resp
+                .headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|v| v.to_str().ok())
+                .map(ToString::to_string);
+            let last_modified = resp
+                .headers()
+                .get(reqwest::header::LAST_MODIFIED)
+                .and_then(|v| v.to_str().ok())
+                .map(ToString::to_string);
+            let retry_after_secs = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(|s| s.min(300));
+
+            if code == 304 {
+                return Ok(ConditionalFetchResult {
+                    status: 304,
+                    final_url: current.to_string(),
+                    etag,
+                    last_modified,
+                    retry_after_secs,
+                    body: String::new(),
+                });
+            }
+
+            if !is_allowed_content_type(&resp, code) {
                 return Err("Unsupported response content type".to_string());
             }
 
             let body = read_body_capped(resp, max_bytes).await?;
-            return Ok((code, current.to_string(), body));
+            return Ok(ConditionalFetchResult {
+                status: code,
+                final_url: current.to_string(),
+                etag,
+                last_modified,
+                retry_after_secs,
+                body,
+            });
         }
 
         Err("Exceeded maximum redirect count".to_string())
@@ -310,23 +368,31 @@ where
     .map_err(|_| "Request timed out".to_string())?
 }
 
-/// Convenience wrapper for callers that accept any validated public web host.
-pub async fn fetch_text_safe(
+/// Fetch a URL safely across up to `MAX_EXTERNAL_REDIRECTS` hops with an overall deadline,
+/// disallowing HTTPS → HTTP downgrades, enforcing an optional host allowlist predicate,
+/// checking `Content-Type`, disabling automatic compression negotiation, and capping body bytes.
+/// Returns sanitized user-facing error strings (never internal IPs or raw resolver errors).
+pub async fn fetch_text_safe_with_policy<F>(
     client: &Client,
     initial_url: &str,
     max_bytes: usize,
-) -> Result<(u16, String, String), String> {
-    fetch_text_safe_with_policy(client, initial_url, max_bytes, None::<fn(&str) -> bool>).await
+    allowed_host: Option<F>,
+) -> Result<(u16, String, String), String>
+where
+    F: Fn(&str) -> bool,
+{
+    let res = fetch_conditional_safe_with_policy(client, initial_url, max_bytes, None, None, allowed_host).await?;
+    Ok((res.status, res.final_url, res.body))
 }
 
-fn is_allowed_content_type(resp: &Response) -> bool {
+fn is_allowed_content_type(resp: &Response, status_code: u16) -> bool {
     let Some(ct) = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
     else {
-        // Missing Content-Type is accepted for minimal error pages (403/404).
-        return true;
+        // Missing Content-Type is accepted only for minimal error pages (4xx/5xx), NOT 200 OK.
+        return status_code >= 400;
     };
     let mime = ct
         .split(';')
@@ -334,11 +400,13 @@ fn is_allowed_content_type(resp: &Response) -> bool {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    mime.is_empty()
-        || mime.starts_with("text/html")
-        || mime.starts_with("application/xhtml+xml")
-        || mime.starts_with("text/plain")
-        || mime.starts_with("application/json")
+    if mime.is_empty() {
+        return status_code >= 400;
+    }
+    matches!(
+        mime.as_str(),
+        "text/html" | "application/xhtml+xml" | "text/plain" | "application/json"
+    )
 }
 
 async fn read_body_capped(mut resp: Response, max_bytes: usize) -> Result<String, String> {

@@ -363,7 +363,7 @@
         comments_included: Boolean(raw.commentsIncluded),
         authors_included: Boolean(raw.authorsIncluded || authors.length > 0),
         linktree_included: Boolean(raw.linktreeIncluded),
-        linktree_dataset: window.ExitTikTokLinktree || null,
+        linktree_dataset: null,
         total_collections: collections.length,
         total_videos: seenVidIds.size,
         total_authors: Number(raw.totalAuthors || authors.length),
@@ -413,6 +413,7 @@
     state.currentCollection = null;
     state.currentAuthorId = null;
     state.sourceMode = "none";
+    window.ExitTikTokLinktree = null;
     setArchiveNotice("");
     updateArchiveUiState();
   }
@@ -711,10 +712,28 @@
         if (!manifest || !Array.isArray(manifest.collections)) {
           throw new Error("invalid manifest");
         }
+        for (const a of manifest.authors || []) {
+          if (a && a.profile_path && !isSafeRelativePath(a.profile_path)) {
+            showError(`Unsafe author profile path in manifest.json: ${a.id || "unknown"}`);
+            return;
+          }
+          if (a && a.profile_script_path && !isSafeRelativePath(a.profile_script_path)) {
+            showError(`Unsafe author script path in manifest.json: ${a.id || "unknown"}`);
+            return;
+          }
+        }
         for (const col of manifest.collections) {
           for (const v of col.videos || []) {
             if (v && v.relative_path && !isSafeRelativePath(v.relative_path)) {
               showError(`Unsafe relative video path in manifest.json: ${v.id || "unknown"}`);
+              return;
+            }
+            if (v && v.comments && v.comments.path && !isSafeRelativePath(v.comments.path)) {
+              showError(`Unsafe comment path in manifest.json: ${v.id || "unknown"}`);
+              return;
+            }
+            if (v && v.comments && v.comments.script_path && !isSafeRelativePath(v.comments.script_path)) {
+              showError(`Unsafe comment script path in manifest.json: ${v.id || "unknown"}`);
               return;
             }
           }
@@ -808,9 +827,11 @@
       return;
     }
 
+    const initialLinktreeDataset = window.ExitTikTokLinktree || null;
     resetLoadedArchive();
     state.sourceMode = "direct";
     state.manifest = result.manifest;
+    state.manifest.linktree_dataset = initialLinktreeDataset;
     updateArchiveUiState();
     renderCollections();
     showView("collections");

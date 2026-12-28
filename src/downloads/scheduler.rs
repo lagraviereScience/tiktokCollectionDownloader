@@ -1,6 +1,4 @@
 use std::collections::{HashMap, VecDeque};
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,9 +10,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::HARD_MAX_DOWNLOADS;
 use crate::downloads::ytdlp::{DownloadError, DownloadErrorKind};
-
-pub type DownloadBoxFuture =
-    Pin<Box<dyn Future<Output = Result<u64, DownloadError>> + Send + 'static>>;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DownloadMetricsSnapshot {
